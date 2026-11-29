@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 import numpy as np
 from .arm_kinematics import ArmModel
-from .arm_approach import Simulator,make_plan,ROOT
+from .arm_approach import Simulator,make_plan,ROOT,ArmExecutionError
 from .object_feedback import PawnTracker
 
 OPEN=.25
@@ -130,6 +130,7 @@ def main():
             if args.contact_diagnostics:
                 from .original_contacts import original_mesh_info
                 records[0]['original_mesh']=original_mesh_info(sim.robot_description)
+                print('원본 메시 그리퍼 토크 상한(Nm):',records[0]['original_mesh']['joint_effort_limits'])
         if args.release:
             if not sim:raise ValueError('--release에는 --execute가 필요합니다.')
             records.append({'stage':'release','feedback':grip(sim,OPEN,True)})
@@ -165,6 +166,7 @@ def main():
             if tracker.contacts is not None:tracker.contacts.stage=name
             print('실행:',name,flush=True)
             plan=probe_plan(model,name,target,sim.sample.copy(),args.lift_min_seconds)
+            plan['stage']=name
             feedback=sim.execute(plan,model)
             feedback['gripper_observed_rad']=[sim.positions.get('gripper_joint_1'),sim.positions.get('gripper_joint_2')]
             feedback['pawn_pose']=tracker.fresh()
@@ -207,6 +209,7 @@ def main():
     except (Exception,KeyboardInterrupt) as e:
         failure={'status':'blocked','reason':str(e)}
         if isinstance(e,GripFeedbackError):failure['gripper_feedback']=e.feedback
+        if isinstance(e,ArmExecutionError):failure['arm_feedback']=e.feedback
         if tracker:failure['pawn_pose']=tracker.pose
         if tracker and tracker.contacts is not None:
             failure['contact_trace']=str(tracker.contacts.path)
@@ -227,3 +230,4 @@ def main():
         if sim:sim.close()
 
 if __name__=='__main__':raise SystemExit(main())
+

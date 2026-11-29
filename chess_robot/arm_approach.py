@@ -11,6 +11,25 @@ from .arm_kinematics import ArmModel,NAMES
 
 ROOT=Path(__file__).resolve().parents[1]
 
+class ArmExecutionError(TimeoutError):
+    def __init__(self,feedback):
+        self.feedback=feedback
+        super().__init__('목표 관절/팔 끝 위치 확인 시간 초과 / '+json.dumps(feedback,ensure_ascii=False))
+
+def execution_feedback(model,observed,goal,target,elapsed,planned,wall):
+    observed=np.asarray(observed,dtype=float);goal=np.asarray(goal,dtype=float)
+    target=np.asarray(target,dtype=float);tcp=model.forward(observed)
+    joint_error=float(np.max(np.abs(observed-goal)))
+    tcp_error=float(np.linalg.norm(tcp[:3,3]-target))
+    direction_error=float(np.linalg.norm(tcp[:3,0]-[0,0,-1]))
+    return {'observed_angles_rad':observed.tolist(),'target_angles_rad':goal.tolist(),
+            'observed_tcp_xyz_m':tcp[:3,3].tolist(),'target_tcp_xyz_m':target.tolist(),
+            'max_joint_error_rad':joint_error,'tcp_error_m':tcp_error,
+            'tool_direction_error':direction_error,'elapsed_sim_s':elapsed,
+            'planned_sim_s':planned,'elapsed_wall_s':wall,
+            'criteria':{'planned_time_complete':elapsed>=planned,'joint_error_ok':joint_error<.005,
+                        'tcp_error_ok':tcp_error<.0007,'tool_direction_ok':direction_error<.015}}
+
 def make_plan(model,target,start,terminal_zone=None):
     start=np.asarray(start,dtype=float)
     goal=model.solve_vertical(target,start)
@@ -78,7 +97,8 @@ class Simulator:
         goal=np.array(plan['target_rad']);target=np.array(plan['target_xyz_m'])
         sim_start=self.node.get_clock().now().nanoseconds/1e9
         self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample))
-        deadline=time.monotonic()+plan['duration_sim_s']*5+15
+        wall_start=time.monotonic()
+        deadline=wall_start+plan['duration_sim_s']*5+15
         stable=0;last=self.sequence
         try:
             while time.monotonic()<deadline:
@@ -94,7 +114,9 @@ class Simulator:
                 if stable>=3:
                     return {'observed_angles_rad':self.sample.tolist(),'observed_tcp_xyz_m':tcp[:3,3].tolist(),
                             'observed_tcp_error_m':float(np.linalg.norm(tcp[:3,3]-target))}
-            raise TimeoutError('목표 관절/팔 끝 위치 확인 시간 초과')
+            elapsed=self.node.get_clock().now().nanoseconds/1e9-sim_start
+            raise ArmExecutionError(execution_feedback(model,self.sample,goal,target,
+                elapsed,plan['duration_sim_s'],time.monotonic()-wall_start))
         except BaseException:
             # Best-effort hold at latest measured pose; scene must be inspected after failure.
             if self.sample is not None:self.pub.publish(self.message(self.sample,1.0))
@@ -140,3 +162,4 @@ def main():
         if sim:sim.close()
 
 if __name__=='__main__':raise SystemExit(main())
+
