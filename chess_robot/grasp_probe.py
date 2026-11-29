@@ -70,7 +70,7 @@ def grip(sim,angle,require_target):
         if result is not None:return result
     raise GripFeedbackError('그리퍼 대기 시간 초과. 시뮬레이션/관절 상태 확인 필요',settler.last)
 
-def probe_targets(stop_height=.12,grasp_height=GRASP_Z):
+def probe_targets(stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False):
     if not math.isfinite(grasp_height) or not .0125<=grasp_height<=.0225:
         raise ValueError('TCP 파지 높이는 0.0125~0.0225m 범위입니다.')
     data=json.loads((ROOT/'sim/square_centers.json').read_text())['squares']['e2']
@@ -79,6 +79,10 @@ def probe_targets(stop_height=.12,grasp_height=GRASP_Z):
     stages=[('hover',.12),('descend_80mm',.08),('descend_50mm',.05),('grasp_height',grasp_height),
             ('test_lift_5mm',grasp_height+.005)]
     stages.extend((name,z) for name,z in [('lift_50mm',.05),('lift_80mm',.08),('lift_120mm',.12)] if z<=stop_height)
+    # Preserve the gripper setup: only split the final vertical motion and
+    # reuse the existing hold guard at the added stop.
+    if safe_final_lift and .05<stop_height<.08:
+        stages.append(('lift_final_midpoint',(.05+stop_height)/2))
     if not any(abs(z-stop_height)<1e-9 and name.startswith('lift_') for name,z in stages):
         stages.append(('lift_clearance',stop_height))
     return [(name,np.array([data['x'],data['y'],z])) for name,z in stages]
@@ -97,9 +101,9 @@ def probe_plan(model,name,target,start,lift_min_seconds=8.):
             'peak_acceleration_rad_s2':6*delta/(available*available)}
     return plan
 
-def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=GRASP_Z):
+def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False):
     plans=[];q=np.array(start,dtype=float)
-    for name,target in probe_targets(stop_height,grasp_height):
+    for name,target in probe_targets(stop_height,grasp_height,safe_final_lift):
         plan=probe_plan(model,name,target,q,lift_min_seconds)
         plan['stage']=name;plan['scope']='isolated pawn contact probe; mesh/self collision not checked'
         plans.append(plan);q=np.array(plan['target_rad'])
@@ -114,6 +118,7 @@ def main():
     p.add_argument('--lift-min-seconds',type=float,default=8.,help='들고 상승하는 구간의 최소 시간만 변경; 2~8초, 기본8')
     p.add_argument('--stop-height',type=float,default=.12,help='최종 TCP 상승 높이(m), 0.05~0.12; 기본0.12')
     p.add_argument('--contact-diagnostics',action='store_true',help='원본 메시의 접촉점/법선/힘/회전 모멘트 기록')
+    p.add_argument('--safe-final-lift',action='store_true',help='0.05m 이후 마지막 상승을 두 구간으로 나누고 중간 유지 검사를 추가')
     p.add_argument('--release',action='store_true',help='시험 후 현재 위치에서 그리퍼 열기만 실행. 물체가 떨어질 수 있음')
     args=p.parse_args()
     if not .05<=args.close_angle<=.15:
@@ -135,10 +140,11 @@ def main():
             if not sim:raise ValueError('--release에는 --execute가 필요합니다.')
             records.append({'stage':'release','feedback':grip(sim,OPEN,True)})
             return 0
-        plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5),args.lift_min_seconds,args.stop_height,args.grasp_height)
+        plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5),args.lift_min_seconds,args.stop_height,args.grasp_height,args.safe_final_lift)
         print(f'시험: e2 폰 하나 / 동적 물리 접촉 / 그리퍼 열기 0.25rad, 닫기 목표 {args.close_angle:.3f}rad')
         print('TCP 파지 높이:',args.grasp_height,'m; 초기 접근: 0.12m; 최종 상승:',args.stop_height,'m')
         print('상승 구간 최소 시간:',args.lift_min_seconds,'초 / 각 높이 유지 검사: 기존3초 / 기울기 제한: 기존20도')
+        if args.safe_final_lift:print('안전 최종 상승: 0.05m 이후 구간을 나누고 중간 유지 검사를 실행합니다.')
         if not sim:
             records.extend(plans)
             print('계산만 완료. --execute일 때 관절 명령을 전송합니다. 실제 파지 여부는 화면으로 확인해야 합니다.')
@@ -159,7 +165,7 @@ def main():
             records.append({'stage':'contact_preflight','trace':str(tracker.contacts.path),'contacts':tracker.contacts.snapshot()})
             print('원본 메시 접촉 기록 준비:',tracker.contacts.path,flush=True)
         # Snapshot plan is re-derived from fresh measured joints before each stage.
-        for index,(name,target) in enumerate(probe_targets(args.stop_height,args.grasp_height)):
+        for index,(name,target) in enumerate(probe_targets(args.stop_height,args.grasp_height,args.safe_final_lift)):
             if index==1:
                 if tracker.contacts is not None:tracker.contacts.stage='open'
                 print('그리퍼 열기');records.append({'stage':'open','feedback':grip(sim,OPEN,True)})

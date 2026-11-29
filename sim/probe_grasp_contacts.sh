@@ -13,5 +13,6 @@ source "$HOME/chess_robot_venv/bin/activate"
 cd "$CHESS_PROJECT_ROOT"
 python3 -m py_compile chess_robot/original_contacts.py chess_robot/object_feedback.py chess_robot/prepare_robot_world.py chess_robot/grasp_probe.py
 python3 -m unittest discover -s tests -q
-echo '원본 메시 접촉 진단: 파지17.5mm / 닫기0.10rad / 상승 최소2초 / 종료TCP75mm'
-exec python3 -m chess_robot.grasp_probe --contact-diagnostics --close-angle 0.10 --lift-min-seconds 2 --stop-height 0.075 --grasp-height 0.0175 --execute
+echo '원본 메시 접촉 진단: 파지17.5mm / 닫기0.10rad / 상승 최소2초 / 종료TCP75mm / 최종상승2분할'
+exec python3 -m chess_robot.grasp_probe --contact-diagnostics --close-angle 0.10 --lift-min-seconds 2 --stop-height 0.075 --grasp-height 0.0175 --safe-final-lift --execute
+

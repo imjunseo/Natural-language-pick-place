@@ -32,6 +32,14 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual([p[1][2] for p in path],[.12,.08,.05,.015,.02,.05,.075])
         self.assertEqual(path[-1][0],'lift_clearance')
         self.assertEqual([p[1][2] for p in probe_targets(.05)][-2:],[.02,.05])
+
+    def test_safe_final_lift_inserts_only_a_midpoint_before_clearance(self):
+        normal=probe_targets(.075,.0175)
+        safe=probe_targets(.075,.0175,True)
+        self.assertEqual([name for name,_ in normal],['hover','descend_80mm','descend_50mm','grasp_height','test_lift_5mm','lift_50mm','lift_clearance'])
+        self.assertEqual([name for name,_ in safe],['hover','descend_80mm','descend_50mm','grasp_height','test_lift_5mm','lift_50mm','lift_final_midpoint','lift_clearance'])
+        self.assertAlmostEqual(safe[-2][1][2],.0625)
+        self.assertEqual(probe_targets(.08,.0175,True)[-1][0],'lift_80mm')
     def test_invalid_timing_and_height_rejected(self):
         for value in [1.,8.1,math.nan,math.inf]:
             with self.assertRaises(ValueError):build_preview(self.model,np.zeros(5),value)
@@ -68,3 +76,4 @@ class RecoveryTests(unittest.TestCase):
             np.testing.assert_allclose(self.model.forward(p["target_rad"])[:3,3],p["target_xyz_m"],atol=1e-6)
         for height in [.01,.023,math.nan,math.inf]:
             with self.assertRaises(ValueError):probe_targets(.075,height)
+
