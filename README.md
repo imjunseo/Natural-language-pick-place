@@ -15,8 +15,8 @@ python -m chess_robot --reference-images --command 'e2 폰을 e4로 옮겨' --co
 
 이 명령은 메모리·합성 이미지 예제다. Gazebo는 별도 터미널에서 bash sim/start.sh로 시작하고 python -m chess_robot --backend gazebo-pose로 위치 이동 통합 테스트를 할 수 있다.
 
-**아직 OMX-AI 팔 파지 시뮬레이션은 구현되지 않았다.** Gazebo 경로는 정적 말의 직접 포즈 변경이며 실제 팔 동작이 아니다. 가상 카메라 영상 연결·실제 말 인식·역기구학·접촉/충돌·실장비는 다음 구현 대상이다. Gazebo 런타임은 사용자 환경에서 확인이 필요하다.
+OMX-F 팔의 물리 파지 시험에서는 e2 폰을 들어 e4로 운반하고 내려놓는 과정을 실행할 수 있다. 자연어 명령은 `python -m chess_robot --backend gazebo-arm --command "e2 폰을 e4로 옮겨"`로 실행한다. 초기 테스트 장면과 실행 순서는 [파지·운반·내려놓기 가이드](docs/HELD_TRANSPORT.md)를 참고한다.
 
-Python 기능 테스트: python -m unittest discover -s tests -v (9개 통과).
+Python 기능 테스트는 `python -m unittest discover -s tests -v`로 실행한다.
 
 팀명: 일론머스크의 왼팔 / 3분반 2조 / 과제 연계: KETI 지능로보틱스연구센터.

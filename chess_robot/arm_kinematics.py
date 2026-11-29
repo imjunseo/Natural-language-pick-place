@@ -65,14 +65,21 @@ class ArmModel:
             points.append(matrix[:3,3].copy())
         return (matrix,points) if with_points else matrix
 
-    def solve_vertical(self, target, seed=None):
+    def solve_vertical(self, target, seed=None, *, tool_yaw=None):
         target=np.asarray(target,dtype=float)
         if target.shape!=(3,) or not np.isfinite(target).all():raise ValueError('유한한 목표 좌표 3개가 필요합니다.')
         seed=np.zeros(5) if seed is None else np.asarray(seed,dtype=float)
-        dx,dy=target[:2]-self.base[:2];rho=math.hypot(dx,dy)
-        if rho<=abs(self.side):raise ValueError('목표가 베이스 축에 너무 가깝습니다.')
-        yaw=math.atan2(dy,dx)-math.asin(self.side/rho)
-        radial=math.sqrt(rho*rho-self.side*self.side)
+        dx,dy=target[:2]-self.base[:2]
+        side=self.side
+        if tool_yaw is not None:
+            # With tool X pointing down, tool Y points along (-sin(yaw), cos(yaw), 0).
+            dx+=side*math.sin(tool_yaw)
+            dy-=side*math.cos(tool_yaw)
+            side=0.
+        rho=math.hypot(dx,dy)
+        if rho<=abs(side):raise ValueError('목표가 베이스 축에 너무 가깝습니다.')
+        yaw=math.atan2(dy,dx)-math.asin(side/rho)
+        radial=math.sqrt(rho*rho-side*side)
         wrist_z=target[2]+self.tip-self.base[2]
         cosine=(radial*radial+wrist_z*wrist_z-self.l1*self.l1-self.l2*self.l2)/(2*self.l1*self.l2)
         if abs(cosine)>1+1e-9:raise ValueError('현재 보드 배치·높이에서 수직 접근 불가능한 목표입니다.')
@@ -80,7 +87,7 @@ class ArmModel:
         for delta in [math.acos(np.clip(cosine,-1,1)),-math.acos(np.clip(cosine,-1,1))]:
             alpha=math.atan2(wrist_z,radial)-math.atan2(self.l2*math.sin(delta),self.l1+self.l2*math.cos(delta))
             q2=self.phi-alpha;q3=-delta-self.phi;q4=math.pi/2-q2-q3
-            q=np.array([yaw,q2,q3,q4,0.0])
+            q=np.array([yaw,q2,q3,q4,0.0 if tool_yaw is None else yaw-tool_yaw])
             if any(v<lo or v>hi for v,(lo,hi) in zip(q,self.limits)):continue
             matrix,points=self.forward(q,True)
             if np.linalg.norm(matrix[:3,3]-target)>1e-6:continue

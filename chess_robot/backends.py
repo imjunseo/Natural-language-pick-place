@@ -1,10 +1,11 @@
-"""Memory reference and Gazebo pose-only test backend. Neither controls an arm."""
+"""Execution backends for memory and Gazebo chess sessions."""
 import json
 import re
 import subprocess
 import time
 from pathlib import Path
 import chess
+from .core import CommandError
 
 ROOT = Path(__file__).resolve().parents[1]
 COORDS = json.loads((ROOT / 'sim/square_centers.json').read_text())
@@ -52,3 +53,27 @@ class GazeboPoseBackend:
     def verify(self, plan):
         # Never pretend a service acknowledgement is camera verification.
         return False
+
+class GazeboArmBackend:
+    """Execute the verified e2 pawn sequence in the isolated contact scene."""
+
+    label = 'gazebo-arm-e2-e4'
+
+    def __init__(self, board):
+        if board.fen() != chess.STARTING_FEN:
+            raise ValueError('물리 팔 시험은 초기 보드 상태만 지원합니다.')
+        self.verified_plan = None
+
+    def execute(self, plan):
+        self.verified_plan = None
+        if (plan['before_fen'] != chess.STARTING_FEN or plan['uci'] != 'e2e4' or
+                plan['transfers'] != [{'entity': 'white_pawn_e2', 'from': 'e2', 'to': 'e4'}]):
+            raise CommandError('현재 Gazebo 물리 팔은 초기 배치의 e2 폰 → e4 이동만 지원합니다.')
+        # The script returns zero only after the placement and post-retreat checks pass.
+        result = subprocess.run(['bash', str(ROOT / 'sim/move_e2_e4.sh')], cwd=ROOT)
+        if result.returncode:
+            raise RuntimeError(f'Gazebo 파지·운반·내려놓기 실패 (종료 코드 {result.returncode}).')
+        self.verified_plan = plan
+
+    def verify(self, plan):
+        return self.verified_plan is not None and self.verified_plan == plan

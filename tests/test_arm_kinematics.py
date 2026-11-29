@@ -3,7 +3,7 @@ import math
 import xml.etree.ElementTree as ET
 import numpy as np
 from chess_robot.arm_kinematics import ArmModel
-from chess_robot.arm_approach import make_plan
+from chess_robot.arm_approach import make_plan, straight_line_plan
 
 def fixture():
     root=ET.Element('robot',name='kinematics_fixture')
@@ -34,6 +34,35 @@ class KinematicsTests(unittest.TestCase):
             q=model.solve_vertical(target);tcp=model.forward(q)
             np.testing.assert_allclose(tcp[:3,3],target,atol=1e-7)
             np.testing.assert_allclose(tcp[:3,0],[0,0,-1],atol=1e-7)
+    def test_transport_preserves_tool_frame_with_tcp_offset(self):
+        model = ArmModel(fixture())
+        start = model.solve_vertical([.1025, -.0175, .075])
+        tcp = model.forward(start)
+        yaw = math.atan2(-tcp[0, 1], tcp[1, 1])
+        target = [.1725, -.0175, .075]
+        goal = model.solve_vertical(target, start, tool_yaw=yaw)
+        np.testing.assert_allclose(model.forward(goal)[:3, 3], target, atol=1e-7)
+        for fraction in np.linspace(0, 1, 5):
+            intermediate = model.forward(start + fraction * (goal - start))
+            np.testing.assert_allclose(intermediate[:3, :3], tcp[:3, :3], atol=1e-7)
+
+    def test_transport_waypoints_follow_horizontal_line(self):
+        model = ArmModel(fixture())
+        start = model.solve_vertical([.1025, -.0175, .075])
+        tcp = model.forward(start)
+        yaw = math.atan2(-tcp[0, 1], tcp[1, 1])
+        target = [.1375, -.0175, .075]
+        plan = straight_line_plan(model, target, start, yaw, speed=.001)
+        points = plan['waypoints']
+        self.assertGreater(len(points), 2)
+        self.assertEqual(points[0]['velocities_rad_s'], [0.] * 5)
+        self.assertEqual(points[-1]['velocities_rad_s'], [0.] * 5)
+        for point in points:
+            matrix = model.forward(point['positions_rad'])
+            np.testing.assert_allclose(matrix[1:3, 3], target[1:3], atol=1e-7)
+            np.testing.assert_allclose(matrix[:3, :3], tcp[:3, :3], atol=1e-7)
+        np.testing.assert_allclose(matrix[:3, 3], target, atol=1e-7)
+
     def test_unreachable_rejected(self):
         with self.assertRaises(ValueError):ArmModel(fixture()).solve_vertical([.3125,.1225,.12])
     def test_changed_axis_rejected(self):

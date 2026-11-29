@@ -30,9 +30,9 @@ def execution_feedback(model,observed,goal,target,elapsed,planned,wall):
             'criteria':{'planned_time_complete':elapsed>=planned,'joint_error_ok':joint_error<.005,
                         'tcp_error_ok':tcp_error<.0007,'tool_direction_ok':direction_error<.015}}
 
-def make_plan(model,target,start,terminal_zone=None):
+def make_plan(model,target,start,terminal_zone=None,*,tool_yaw=None):
     start=np.asarray(start,dtype=float)
-    goal=model.solve_vertical(target,start)
+    goal=model.solve_vertical(target,start) if tool_yaw is None else model.solve_vertical(target,start,tool_yaw=tool_yaw)
     checks=model.preview_path(start,goal,terminal_zone)
     error=float(np.linalg.norm(model.forward(goal)[:3,3]-target))
     # Cubic interpolation with zero endpoint velocities peaks at 1.5*delta/T.
@@ -43,6 +43,43 @@ def make_plan(model,target,start,terminal_zone=None):
             'fk_error_m':error,'duration_sim_s':duration,'checks':checks,
             'tool_frame':'end_effector_link','tool_direction':'local +X points world -Z',
             'scope':'hover only; no mesh/self collision check; no grasp'}
+
+def straight_line_plan(model, target, start, tool_yaw, *, speed):
+    """Sample a straight TCP path with a smooth start and stop."""
+    plan = make_plan(model, target, start, terminal_zone=target, tool_yaw=tool_yaw)
+    start_tcp = model.forward(start)[:3, 3]
+    delta = np.asarray(target) - start_tcp
+    distance = float(np.linalg.norm(delta))
+    duration = max(plan['duration_sim_s'] - .1, 1.875 * distance / speed)
+    count = max(2, math.ceil(distance / .004))
+    times = np.linspace(0., 1., count + 1)
+    angles = [np.asarray(start)]
+    for fraction in times[1:]:
+        progress = fraction**3 * (10 + fraction * (-15 + 6 * fraction))
+        xyz = start_tcp + delta * progress
+        angles.append(model.solve_vertical(xyz, angles[-1], tool_yaw=tool_yaw))
+        model.preview_path(angles[-2], angles[-1], target)
+    velocities = np.gradient(angles, duration / count, axis=0)
+    velocities[[0, -1]] = 0.
+    # Check the actual cubic segments, whose interior differs from linear joint interpolation.
+    for index in range(count):
+        dt = duration / count
+        start_q, end_q = angles[index:index + 2]
+        start_v, end_v = velocities[index:index + 2]
+        for u in np.linspace(0., 1., 11):
+            q = ((2*u**3 - 3*u**2 + 1) * start_q + (u**3 - 2*u**2 + u) * dt * start_v
+                 + (-2*u**3 + 3*u**2) * end_q + (u**3 - u**2) * dt * end_v)
+            goal = model.forward(q)[:3, 3]
+            fraction = (index + u) / count
+            progress = fraction**3 * (10 + fraction * (-15 + 6 * fraction))
+            if np.linalg.norm(goal - (start_tcp + delta * progress)) > .0003:
+                raise ValueError('직선 이동의 팔 끝 오차가 0.3mm를 초과합니다.')
+    plan.update(duration_sim_s=duration + .1, path='straight-tcp', requested_speed_m_s=speed,
+                waypoints=[{'time_sim_s': .1 + duration * float(t), 'positions_rad': q.tolist(),
+                            'velocities_rad_s': v.tolist()}
+                           for t, q, v in zip(times, angles, velocities)])
+    return plan
+
 
 class Simulator:
     def __init__(self,expected):
@@ -72,11 +109,17 @@ class Simulator:
             actual=ArmModel(description)
             if not np.allclose(actual.origins,expected.origins) or not np.allclose(actual.limits,expected.limits):
                 raise RuntimeError('실행 중 모델과 저장 URDF의 관절 기하/한계가 다릅니다.')
-            end=time.monotonic()+5
-            while self.sample is None or self.pub.get_subscription_count()==0:
-                if time.monotonic()>end:raise TimeoutError('관절 상태 또는 /leader/joint_trajectory 구독자 대기 시간 초과')
-                rclpy.spin_once(self.node,timeout_sec=.1)
-            if self.node.get_clock().now().nanoseconds==0:raise RuntimeError('시뮬레이션 /clock 수신을 확인하세요.')
+            deadline = time.monotonic() + 5
+            while True:
+                clock_ready = self.node.get_clock().now().nanoseconds > 0
+                motion_ready = self.sample is not None and self.pub.get_subscription_count() > 0
+                if clock_ready and motion_ready:
+                    break
+                if time.monotonic() >= deadline:
+                    if not clock_ready:
+                        raise TimeoutError('5초 안에 시뮬레이션 /clock을 수신하지 못했습니다. Gazebo가 실행 중인지 확인하세요.')
+                    raise TimeoutError('관절 상태 또는 /leader/joint_trajectory 구독자 대기 시간 초과')
+                rclpy.spin_once(self.node, timeout_sec=.1)
         except BaseException:
             self.close();raise
     def receive(self,msg):
@@ -85,24 +128,30 @@ class Simulator:
         self.velocities=dict(zip(msg.name,msg.velocity))
         if all(n in positions and math.isfinite(positions[n]) for n in NAMES):
             self.sample=np.array([positions[n] for n in NAMES]);self.sequence+=1
-    def message(self,goal,duration,start=None):
+    def message(self,goal,duration,start=None,*,waypoints=None):
         from trajectory_msgs.msg import JointTrajectory,JointTrajectoryPoint
         msg=JointTrajectory();msg.joint_names=NAMES
-        for angles,seconds in ([(start,.1)] if start is not None else [])+[(goal,duration)]:
-            point=JointTrajectoryPoint();point.positions=[float(v) for v in angles];point.velocities=[0.0]*5
+        points = [(angles, seconds, [0.0]*5)
+                  for angles, seconds in ([(start,.1)] if start is not None else [])+[(goal,duration)]]
+        if waypoints is not None:
+            points = [(p['positions_rad'], p['time_sim_s'], p['velocities_rad_s']) for p in waypoints]
+        for angles, seconds, velocities in points:
+            point=JointTrajectoryPoint();point.positions=[float(v) for v in angles]
+            point.velocities=[float(v) for v in velocities]
             point.time_from_start.sec=int(seconds);point.time_from_start.nanosec=int((seconds-int(seconds))*1e9)
             msg.points.append(point)
         return msg
-    def execute(self,plan,model):
+    def execute(self,plan,model,*,monitor=None):
         goal=np.array(plan['target_rad']);target=np.array(plan['target_xyz_m'])
         sim_start=self.node.get_clock().now().nanoseconds/1e9
-        self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample))
+        self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample,waypoints=plan.get('waypoints')))
         wall_start=time.monotonic()
         deadline=wall_start+plan['duration_sim_s']*5+15
         stable=0;last=self.sequence
         try:
             while time.monotonic()<deadline:
                 self.ros.spin_once(self.node,timeout_sec=.1)
+                if monitor is not None:monitor()
                 if self.sequence==last:continue
                 last=self.sequence
                 tcp=model.forward(self.sample)

@@ -87,10 +87,10 @@ def probe_targets(stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False):
         stages.append(('lift_clearance',stop_height))
     return [(name,np.array([data['x'],data['y'],z])) for name,z in stages]
 
-def probe_plan(model,name,target,start,lift_min_seconds=8.):
+def probe_plan(model,name,target,start,lift_min_seconds=8.,*,tool_yaw=None):
     if not math.isfinite(lift_min_seconds) or not 2<=lift_min_seconds<=8:
         raise ValueError('상승 최소 시간은 2~8 시뮬레이션 초 범위입니다.')
-    plan=make_plan(model,target,start,terminal_zone=target)
+    plan=make_plan(model,target,start,terminal_zone=target,tool_yaw=tool_yaw)
     if name.startswith(('test_lift','lift_')) and lift_min_seconds<8:
         delta=float(np.max(np.abs(np.array(plan['target_rad'])-np.array(start))))
         rate=min(.25,*model.speeds)
@@ -101,10 +101,10 @@ def probe_plan(model,name,target,start,lift_min_seconds=8.):
             'peak_acceleration_rad_s2':6*delta/(available*available)}
     return plan
 
-def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False):
+def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False,*,tool_yaw=None):
     plans=[];q=np.array(start,dtype=float)
     for name,target in probe_targets(stop_height,grasp_height,safe_final_lift):
-        plan=probe_plan(model,name,target,q,lift_min_seconds)
+        plan=probe_plan(model,name,target,q,lift_min_seconds,tool_yaw=tool_yaw)
         plan['stage']=name;plan['scope']='isolated pawn contact probe; mesh/self collision not checked'
         plans.append(plan);q=np.array(plan['target_rad'])
     return plans
@@ -119,14 +119,17 @@ def main():
     p.add_argument('--stop-height',type=float,default=.12,help='최종 TCP 상승 높이(m), 0.05~0.12; 기본0.12')
     p.add_argument('--contact-diagnostics',action='store_true',help='원본 메시의 접촉점/법선/힘/회전 모멘트 기록')
     p.add_argument('--safe-final-lift',action='store_true',help='0.05m 이후 마지막 상승을 두 구간으로 나누고 중간 유지 검사를 추가')
+    p.add_argument('--align-grip-with-transport', action='store_true', help='e2에서 e4로 옮기는 방향에 손가락 닫힘 축을 맞춤')
     p.add_argument('--release',action='store_true',help='시험 후 현재 위치에서 그리퍼 열기만 실행. 물체가 떨어질 수 있음')
     args=p.parse_args()
+    tool_yaw = math.pi / 2 if args.align_grip_with_transport else None
     if not .05<=args.close_angle<=.15:
         p.error('--close-angle은 0.05~0.15rad 범위여야 합니다.')
     if not math.isfinite(args.lift_min_seconds) or not 2<=args.lift_min_seconds<=8:p.error('--lift-min-seconds 범위: 2~8')
     if not math.isfinite(args.stop_height) or not .05<=args.stop_height<=.12:p.error('--stop-height 범위: 0.05~0.12')
     if not math.isfinite(args.grasp_height) or not .0125<=args.grasp_height<=.0225:p.error('--grasp-height 범위: 0.0125~0.0225m')
     sim=None;tracker=None;records=[{'stage':'parameters','close_angle_rad':args.close_angle,'grasp_z_m':args.grasp_height,'lift_min_seconds':args.lift_min_seconds,'stop_height_m':args.stop_height,'contact_diagnostics':args.contact_diagnostics}]
+    records[0]['tool_yaw_rad'] = tool_yaw
     out=ROOT/'runs/grasp_probe.json'
     try:
         model=ArmModel(Path(args.urdf).read_text())
@@ -140,7 +143,7 @@ def main():
             if not sim:raise ValueError('--release에는 --execute가 필요합니다.')
             records.append({'stage':'release','feedback':grip(sim,OPEN,True)})
             return 0
-        plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5),args.lift_min_seconds,args.stop_height,args.grasp_height,args.safe_final_lift)
+        plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5),args.lift_min_seconds,args.stop_height,args.grasp_height,args.safe_final_lift,tool_yaw=tool_yaw)
         print(f'시험: e2 폰 하나 / 동적 물리 접촉 / 그리퍼 열기 0.25rad, 닫기 목표 {args.close_angle:.3f}rad')
         print('TCP 파지 높이:',args.grasp_height,'m; 초기 접근: 0.12m; 최종 상승:',args.stop_height,'m')
         print('상승 구간 최소 시간:',args.lift_min_seconds,'초 / 각 높이 유지 검사: 기존3초 / 기울기 제한: 기존20도')
@@ -171,7 +174,7 @@ def main():
                 print('그리퍼 열기');records.append({'stage':'open','feedback':grip(sim,OPEN,True)})
             if tracker.contacts is not None:tracker.contacts.stage=name
             print('실행:',name,flush=True)
-            plan=probe_plan(model,name,target,sim.sample.copy(),args.lift_min_seconds)
+            plan=probe_plan(model,name,target,sim.sample.copy(),args.lift_min_seconds,tool_yaw=tool_yaw)
             plan['stage']=name
             feedback=sim.execute(plan,model)
             feedback['gripper_observed_rad']=[sim.positions.get('gripper_joint_1'),sim.positions.get('gripper_joint_2')]

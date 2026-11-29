@@ -12,13 +12,13 @@ from pathlib import Path
 
 import numpy as np
 
-from .arm_approach import ROOT, ArmExecutionError, Simulator, make_plan
+from .arm_approach import ROOT, ArmExecutionError, Simulator, straight_line_plan
 from .arm_kinematics import ArmModel
 from .grasp_probe import check_scene
 from .hold_inspect import inspect_current
 from .object_feedback import PawnTracker
 from .original_contacts import original_mesh_info
-from .carry_geometry import tallest_piece_top
+from .carry_geometry import check_clearance, tallest_piece_top
 
 
 def squares():
@@ -53,6 +53,47 @@ def transport_targets(start_tcp, destination, segments=2):
     return [start+(finish-start)*index/segments for index in range(1,segments+1)]
 
 
+class TransportMonitor:
+    def __init__(self, sim, model, tracker, pose, tcp, obstacle_top, *, clearance_margin=.01):
+        self.sim = sim
+        self.model = model
+        self.tracker = tracker
+        self.obstacle_top = obstacle_top
+        self.clearance_margin = clearance_margin
+        self.relative = tcp[:3, :3].T @ (np.asarray(pose['xyz_m']) - tcp[:3, 3])
+        self.sequence = tracker.sequence
+        self.last_both = sim.node.get_clock().now().nanoseconds / 1e9
+
+    def __call__(self):
+        tracker = self.tracker
+        now = self.sim.node.get_clock().now().nanoseconds / 1e9
+        if (tracker.error or tracker.contacts.error or
+                not 0 <= now - tracker.pose_received_sim_s <= .15):
+            raise RuntimeError('운반 중 최신 폰 위치 또는 접촉 기록을 확인하지 못했습니다.')
+        frame = tracker.contacts.latest
+        if frame is None or not 0 <= now - frame['received_sim_s'] <= .15:
+            raise RuntimeError('운반 중 최신 접촉 데이터를 받지 못했습니다.')
+        kinds = {pair['kind'] for pair in frame['pairs'] if pair['pawn_body'] is not None}
+        if 'board' in kinds:
+            raise RuntimeError('운반 중 폰이 보드에 접촉했습니다.')
+        if {'finger1', 'finger2'} <= kinds:
+            self.last_both = now
+        if now - self.last_both > .15:
+            raise RuntimeError('운반 중 양쪽 손가락 접촉을 잃었습니다.')
+        if self.sequence == tracker.sequence:
+            return
+        self.sequence = tracker.sequence
+        pose = tracker.pose
+        if pose['upright_cos'] < math.cos(math.radians(20)):
+            raise RuntimeError('운반 중 폰 기울기가 20도 이상입니다.')
+        check_clearance(pose, self.obstacle_top, self.clearance_margin)
+        tcp = self.model.forward(self.sim.sample)
+        relative = tcp[:3, :3].T @ (np.asarray(pose['xyz_m']) - tcp[:3, 3])
+        drift = np.linalg.norm(relative - self.relative)
+        if drift > .002:
+            raise RuntimeError(f'운반 중 폰이 그리퍼에서 {drift*1000:.1f}mm 미끄러졌습니다.')
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--from-square',default='e2')
@@ -84,29 +125,38 @@ def main():
         initial=tracker.fresh()
         result['source_check']=source_square_status(initial,args.from_square)
         print('운반 전 읽기 전용 파지 유지 검사:',flush=True)
-        result['prehold']=inspect_current(sim,model,tracker,args.prehold_seconds,
-                                          tallest_piece_top(ROOT/'sim/models'))
+        obstacle_top = tallest_piece_top(ROOT/'sim/models')
+        result['prehold']=inspect_current(sim,model,tracker,args.prehold_seconds,obstacle_top)
 
         # Preserve the measured height from the successful current hold.  This
         # avoids assuming a fixed pawn-to-TCP offset after real contact seating.
-        tcp=model.forward(sim.sample)[:3,3]
+        tcp = model.forward(sim.sample)
+        tool_yaw = math.atan2(-tcp[0, 1], tcp[1, 1])
+        pawn = result['prehold']['final_pose']
+        pawn_offset = np.asarray(pawn['xyz_m']) - tcp[:3, 3]
+        destination = board[args.to_square]
+        tcp_destination = {axis: destination[axis] - pawn_offset[i]
+                           for i, axis in enumerate(('x', 'y'))}
         result['segments']=[]
-        for index,target in enumerate(transport_targets(tcp,board[args.to_square],args.segments),start=1):
-            if tracker.contacts is not None:tracker.contacts.stage=f'transport_segment_{index}'
-            plan=make_plan(model,target,sim.sample.copy(),terminal_zone=target)
+        for index,target in enumerate(transport_targets(tcp[:3, 3],tcp_destination,args.segments),start=1):
+            tracker.contacts.stage=f'transport_segment_{index}'
+            start = sim.sample.copy()
+            plan = straight_line_plan(model, target, start, tool_yaw, speed=.001)
             plan.update(stage=f'held_horizontal_transport_{index}_of_{args.segments}',
-                        from_square=args.from_square,to_square=args.to_square,
-                        scope='transport only; no gripper or placement command; no arm mesh collision check')
+                        tool_yaw_rad=tool_yaw)
+            segment = {'plan': plan}
+            result['segments'].append(segment)
             print(f'실행: 파지 유지 수평 운반 {index}/{args.segments}',args.from_square+' -> '+args.to_square,flush=True)
-            feedback=sim.execute(plan,model)
-            if tracker.contacts is not None:tracker.contacts.stage=f'transport_segment_{index}_hold'
+            tracker.contacts.fresh()
+            tracker.fresh()
+            monitor = TransportMonitor(sim, model, tracker, pawn, tcp, obstacle_top)
+            segment['motion_feedback'] = sim.execute(plan, model, monitor=monitor)
             print(f'구간 {index}/{args.segments} 운반 후 유지 검사:',flush=True)
-            hold=inspect_current(sim,model,tracker,3.,tallest_piece_top(ROOT/'sim/models'))
-            result['segments'].append({'plan':plan,'motion_feedback':feedback,'hold':hold})
+            segment['hold'] = inspect_current(sim,model,tracker,3.,obstacle_top)
 
         print('운반 후 읽기 전용 파지 유지 검사:',flush=True)
         result['posthold']=inspect_current(sim,model,tracker,args.posthold_seconds,
-                                           tallest_piece_top(ROOT/'sim/models'))
+                                           obstacle_top)
         result['destination_check']=destination_square_status(result['posthold']['final_pose'],args.to_square)
         result['status']='held-transport-verified'
         print('수평 운반·유지 확인 완료. 그리퍼는 닫힌 상태이며, 아직 내려놓지는 않았습니다.',flush=True)
