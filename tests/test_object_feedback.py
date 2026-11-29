@@ -13,6 +13,15 @@ class ObjectFeedbackTests(unittest.TestCase):
         result=check_lift(lift,base,.005)
         self.assertAlmostEqual(result['rise_m'],.005)
         with self.assertRaises(RuntimeError):check_lift(base,base,.005)
+    def test_extra_rise_is_allowed_only_by_opt_in(self):
+        base=pose_values(packet())
+        high=pose_values(packet(.0432))
+        with self.assertRaises(RuntimeError):
+            check_lift(high,base,.0325)
+        self.assertAlmostEqual(check_lift(high,base,.0325,allow_extra_rise=True)['rise_m'],.0382)
+        with self.assertRaises(RuntimeError):
+            check_lift(base,base,.0325,allow_extra_rise=True)
+
     def test_slip_after_larger_lift_rejected(self):
         base=pose_values(packet())
         with self.assertRaises(RuntimeError):check_lift(pose_values(packet(.010)),base,.035)

@@ -17,10 +17,10 @@ def pose_values(msg):
     return {'xyz_m':values[:3].tolist(),'quaternion_xyzw':values[3:].tolist(),
             'upright_cos':float(upright),'frame':msg.header.frame_id}
 
-def check_lift(pose,baseline,expected_rise):
+def check_lift(pose,baseline,expected_rise,*,allow_extra_rise=False):
     current=np.array(pose['xyz_m']);initial=np.array(baseline['xyz_m'])
     rise=float(current[2]-initial[2]);side=float(np.linalg.norm(current[:2]-initial[:2]))
-    if abs(rise-expected_rise)>.004 or rise<max(.003,expected_rise-.004):
+    if rise<max(.003,expected_rise-.004) or (not allow_extra_rise and rise-expected_rise>.004):
         raise RuntimeError(f'폰 들기/유지 실패: 예상 상승 {expected_rise*1000:.1f}mm, 실제 {rise*1000:.1f}mm')
     if side>.008:raise RuntimeError(f'폰이 옆으로 밀렸습니다: {side*1000:.1f}mm')
     if pose['upright_cos']<math.cos(math.radians(20)):raise RuntimeError('폰이 20도 이상 기울었습니다.')
@@ -32,6 +32,7 @@ class PawnTracker:
         from rclpy.qos import qos_profile_sensor_data
         self.sim=sim;self.pose=None;self.error=None;self.sequence=0;self.pose_received_sim_s=None
         self.contacts=None
+        self.model=model
         self.sub=sim.node.create_subscription(PoseStamped,'/chess/grasp_pawn_pose',self.receive,qos_profile_sensor_data)
         self.log=open(log_path,'a',encoding='utf-8')
         self.bridge=None
@@ -64,15 +65,47 @@ class PawnTracker:
             self.sim.ros.spin_once(self.sim.node,timeout_sec=.1)
         return dict(self.pose)
     def hold_check(self,baseline,expected_rise,seconds=3):
-        begin=self.sim.node.get_clock().now().nanoseconds/1e9
-        end=time.monotonic()+30;result=None;samples=0
+        end=time.monotonic()+30
+        begin=None
+        reference=None
+        samples=0
+        verify_contact=False
+        contact_samples=set()
         while time.monotonic()<end:
-            result=check_lift(self.fresh(),baseline,expected_rise);samples+=1
-            elapsed=self.sim.node.get_clock().now().nanoseconds/1e9-begin
-            if elapsed>=seconds and samples>=3:
-                result.update(hold_sim_seconds=elapsed,samples=samples)
+            pose=self.fresh()
+            now=self.sim.node.get_clock().now().nanoseconds/1e9
+            result=check_lift(pose,baseline,expected_rise,allow_extra_rise=self.model is not None)
+            relative=np.array(pose['xyz_m'])
+            if self.model is not None:
+                tcp=self.model.forward(self.sim.sample)
+                relative=tcp[:3,:3].T @ (relative-tcp[:3,3])
+            if begin is None:
+                begin=now
+                reference=relative
+            if now<begin:
+                raise RuntimeError('유지 검사 중 시뮬레이션 시간이 되돌아갔습니다.')
+            drift=float(np.linalg.norm(relative-reference))
+            if drift>.002:
+                raise RuntimeError(f'유지 중 폰 위치가 {drift*1000:.1f}mm 변했습니다.')
+            if self.contacts is not None and result['rise_m']-expected_rise>.004:
+                verify_contact=True
+            if verify_contact:
+                frame=self.contacts.latest
+                if self.contacts.error:
+                    raise RuntimeError('접촉 기록 오류: '+self.contacts.error)
+                if frame is None or not 0<=now-frame['received_sim_s']<=.15:
+                    raise RuntimeError('유지 중 최신 접촉 데이터를 받지 못했습니다.')
+                kinds={p['kind'] for p in frame['pairs'] if p['pawn_body'] is not None}
+                if not {'finger1','finger2'}<=kinds or 'board' in kinds:
+                    raise RuntimeError('유지 중 양쪽 손가락 접촉을 확인하지 못했습니다.')
+                contact_samples.add(self.contacts.sequence)
+            samples+=1
+            elapsed=now-begin
+            if elapsed>=seconds and samples>=3 and (not verify_contact or len(contact_samples)>=3):
+                result.update(hold_sim_seconds=elapsed,samples=samples,
+                              relative_translation_drift_m=drift)
                 return result
-        raise TimeoutError('폰 유지 확인 중 시뮬레이션 시간 진행이 없습니다.')
+        raise TimeoutError('폰 유지 확인에 필요한 시간 또는 접촉 샘플이 부족합니다.')
     def close(self):
         if self.contacts is not None:self.contacts.close()
         self.sim.node.destroy_subscription(self.sub)
