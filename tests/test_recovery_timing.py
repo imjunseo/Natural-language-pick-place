@@ -53,3 +53,18 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'20도'):check_lift(pose,base,.035)
         pose.update(xyz_m=[.1025,-.0175,.005],upright_cos=1.)
         with self.assertRaisesRegex(RuntimeError,'들기/유지 실패'):check_lift(pose,base,.035)
+
+    def test_grasp_height_moves_only_grasp_and_small_lift_targets(self):
+        old=build_preview(self.model,np.zeros(5),2.,.075,.015)
+        new=build_preview(self.model,np.zeros(5),2.,.075,.0175)
+        before={p["stage"]:p for p in old};after={p["stage"]:p for p in new}
+        self.assertEqual(set(before),set(after))
+        for name in before:
+            if name not in ("grasp_height","test_lift_5mm"):
+                np.testing.assert_allclose(before[name]["target_xyz_m"],after[name]["target_xyz_m"])
+        self.assertAlmostEqual(after["grasp_height"]["target_xyz_m"][2],.0175)
+        self.assertAlmostEqual(after["test_lift_5mm"]["target_xyz_m"][2]-.0175,.005)
+        for p in new:
+            np.testing.assert_allclose(self.model.forward(p["target_rad"])[:3,3],p["target_xyz_m"],atol=1e-6)
+        for height in [.01,.023,math.nan,math.inf]:
+            with self.assertRaises(ValueError):probe_targets(.075,height)
