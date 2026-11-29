@@ -11,10 +11,10 @@ from .arm_kinematics import ArmModel,NAMES
 
 ROOT=Path(__file__).resolve().parents[1]
 
-def make_plan(model,target,start):
+def make_plan(model,target,start,terminal_zone=None):
     start=np.asarray(start,dtype=float)
     goal=model.solve_vertical(target,start)
-    checks=model.preview_path(start,goal)
+    checks=model.preview_path(start,goal,terminal_zone)
     error=float(np.linalg.norm(model.forward(goal)[:3,3]-target))
     # Cubic interpolation with zero endpoint velocities peaks at 1.5*delta/T.
     rate=min(.25,*model.speeds)
@@ -33,7 +33,7 @@ class Simulator:
         from sensor_msgs.msg import JointState
         from trajectory_msgs.msg import JointTrajectory
         from rcl_interfaces.srv import GetParameters
-        self.ros=rclpy;self.sample=None;self.sequence=0
+        self.ros=rclpy;self.sample=None;self.sequence=0;self.positions={}
         rclpy.init()
         self.node=rclpy.create_node('chess_arm_hover',parameter_overrides=[Parameter('use_sim_time',value=True)])
         self.node.create_subscription(JointState,'/joint_states',self.receive,qos_profile_sensor_data)
@@ -61,6 +61,7 @@ class Simulator:
             self.close();raise
     def receive(self,msg):
         positions=dict(zip(msg.name,msg.position))
+        self.positions=positions
         if all(n in positions and math.isfinite(positions[n]) for n in NAMES):
             self.sample=np.array([positions[n] for n in NAMES]);self.sequence+=1
     def message(self,goal,duration,start=None):
@@ -73,6 +74,7 @@ class Simulator:
         return msg
     def execute(self,plan,model):
         goal=np.array(plan['target_rad']);target=np.array(plan['target_xyz_m'])
+        sim_start=self.node.get_clock().now().nanoseconds/1e9
         self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample))
         deadline=time.monotonic()+plan['duration_sim_s']*5+15
         stable=0;last=self.sequence
@@ -82,8 +84,10 @@ class Simulator:
                 if self.sequence==last:continue
                 last=self.sequence
                 tcp=model.forward(self.sample)
-                good=(np.max(np.abs(self.sample-goal))<.02 and np.linalg.norm(tcp[:3,3]-target)<.005
-                      and np.linalg.norm(tcp[:3,0]-[0,0,-1])<.03)
+                elapsed=self.node.get_clock().now().nanoseconds/1e9-sim_start
+                good=(elapsed>=plan['duration_sim_s'] and np.max(np.abs(self.sample-goal))<.005
+                      and np.linalg.norm(tcp[:3,3]-target)<.0007
+                      and np.linalg.norm(tcp[:3,0]-[0,0,-1])<.015)
                 stable=stable+1 if good else 0
                 if stable>=3:
                     return {'observed_angles_rad':self.sample.tolist(),'observed_tcp_xyz_m':tcp[:3,3].tolist(),
