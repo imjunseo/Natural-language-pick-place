@@ -21,6 +21,35 @@ def check_scene():
     if result.returncode or worlds!={'chess_grasp_test'}:
         raise RuntimeError('동적 폰 시험 장면 하나만 실행해야 합니다: bash sim/start_robot.sh --grasp-test; 감지된 world='+str(worlds))
 
+class GripFeedbackError(RuntimeError):
+    def __init__(self,message,feedback):
+        self.feedback=feedback
+        super().__init__(message+' / '+json.dumps(feedback,ensure_ascii=False))
+
+class GripSettler:
+    """Wait for three distinct, slow, symmetric samples; transient contact is allowed."""
+    def __init__(self,angle,require_target):
+        self.angle=angle;self.require_target=require_target
+        self.stable=0;self.previous=None;self.last={}
+    def update(self,sequence,elapsed,a,b,va,vb):
+        if sequence==self.previous:return None
+        self.previous=sequence
+        self.last={'target_rad':self.angle,'observed_rad':[a,b],
+                   'observed_velocity_rad_s':[va,vb],'elapsed_sim_s':elapsed,
+                   'symmetry_error_rad':abs(a+b),'contact_verified':False}
+        if elapsed<4:return None
+        if not all(math.isfinite(v) for v in [a,b,va,vb]):
+            raise GripFeedbackError('그리퍼 위치·속도 피드백 미수신',self.last)
+        target_ok=abs(a-self.angle)<=.01 if self.require_target else .05<=a<=.27
+        good=abs(a+b)<=.03 and max(abs(va),abs(vb))<=.01 and target_ok
+        self.stable=self.stable+1 if good else 0
+        if self.stable>=3:
+            self.last['settled_samples']=self.stable
+            return self.last
+        if elapsed>=12:
+            raise GripFeedbackError('그리퍼가 12초 안에 안정되지 않았습니다',self.last)
+        return None
+
 def grip(sim,angle,require_target):
     from trajectory_msgs.msg import JointTrajectory,JointTrajectoryPoint
     msg=JointTrajectory();msg.joint_names=['gripper_joint_1']
@@ -28,18 +57,18 @@ def grip(sim,angle,require_target):
     msg.points=[pt]
     begin=sim.node.get_clock().now().nanoseconds/1e9
     sim.pub.publish(msg)
-    deadline=time.monotonic()+35
+    settler=GripSettler(angle,require_target)
+    deadline=time.monotonic()+65
     while time.monotonic()<deadline:
         sim.ros.spin_once(sim.node,timeout_sec=.1)
-        if sim.node.get_clock().now().nanoseconds/1e9-begin<4:continue
-        a=sim.positions.get('gripper_joint_1',float('nan'));b=sim.positions.get('gripper_joint_2',float('nan'))
-        if not math.isfinite(a) or not math.isfinite(b):raise RuntimeError('그리퍼 피드백 미수신')
-        if abs(a+b)>.03:raise RuntimeError('양쪽 그리퍼 연동값 불일치')
-        if require_target and abs(a-angle)>.01:continue
-        if not require_target and not .05<=a<=.27:raise RuntimeError('닫기 후 그리퍼 각도가 예상 범위를 벗어났습니다.')
-        # Contact may prevent reaching the close target; no force/contact claim is made.
-        return {'target_rad':angle,'observed_rad':[a,b],'contact_verified':False}
-    raise TimeoutError('그리퍼 동작/시뮬레이션 시간 대기 초과')
+        elapsed=sim.node.get_clock().now().nanoseconds/1e9-begin
+        values=[sim.positions.get('gripper_joint_1',float('nan')),
+                sim.positions.get('gripper_joint_2',float('nan')),
+                sim.velocities.get('gripper_joint_1',float('nan')),
+                sim.velocities.get('gripper_joint_2',float('nan'))]
+        result=settler.update(sim.sequence,elapsed,*values)
+        if result is not None:return result
+    raise GripFeedbackError('그리퍼 대기 시간 초과. 시뮬레이션/관절 상태 확인 필요',settler.last)
 
 def probe_targets():
     data=json.loads((ROOT/'sim/square_centers.json').read_text())['squares']['e2']
@@ -113,7 +142,10 @@ def main():
         print('그리퍼는 닫힌 상태로 유지합니다.')
         return 0
     except (Exception,KeyboardInterrupt) as e:
-        records.append({'status':'blocked','reason':str(e)})
+        failure={'status':'blocked','reason':str(e)}
+        if isinstance(e,GripFeedbackError):failure['gripper_feedback']=e.feedback
+        if tracker:failure['pawn_pose']=tracker.pose
+        records.append(failure)
         print('시험 중단:',e)
         if sim is not None and sim.sample is not None:
             sim.pub.publish(sim.message(sim.sample,1.0))

@@ -33,7 +33,7 @@ class Simulator:
         from sensor_msgs.msg import JointState
         from trajectory_msgs.msg import JointTrajectory
         from rcl_interfaces.srv import GetParameters
-        self.ros=rclpy;self.sample=None;self.sequence=0;self.positions={}
+        self.ros=rclpy;self.sample=None;self.sequence=0;self.positions={};self.velocities={}
         rclpy.init()
         self.node=rclpy.create_node('chess_arm_hover',parameter_overrides=[Parameter('use_sim_time',value=True)])
         self.node.create_subscription(JointState,'/joint_states',self.receive,qos_profile_sensor_data)
@@ -62,6 +62,7 @@ class Simulator:
     def receive(self,msg):
         positions=dict(zip(msg.name,msg.position))
         self.positions=positions
+        self.velocities=dict(zip(msg.name,msg.velocity))
         if all(n in positions and math.isfinite(positions[n]) for n in NAMES):
             self.sample=np.array([positions[n] for n in NAMES]);self.sequence+=1
     def message(self,goal,duration,start=None):
