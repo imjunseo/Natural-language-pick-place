@@ -1,0 +1,78 @@
+"""Read-only Gazebo pawn pose feedback (simulator truth, not camera vision)."""
+import math
+import os
+import signal
+import subprocess
+import time
+import numpy as np
+
+def pose_values(msg):
+    p=msg.pose.position;q=msg.pose.orientation
+    values=np.array([p.x,p.y,p.z,q.x,q.y,q.z,q.w],dtype=float)
+    if not np.isfinite(values).all():raise ValueError('폰 위치/회전 값이 유효하지 않습니다.')
+    norm=np.linalg.norm(values[3:])
+    if norm<1e-6:raise ValueError('폰 회전값이 유효하지 않습니다.')
+    values[3:]/=norm
+    upright=1-2*(values[3]**2+values[4]**2)
+    return {'xyz_m':values[:3].tolist(),'quaternion_xyzw':values[3:].tolist(),
+            'upright_cos':float(upright),'frame':msg.header.frame_id}
+
+def check_lift(pose,baseline,expected_rise):
+    current=np.array(pose['xyz_m']);initial=np.array(baseline['xyz_m'])
+    rise=float(current[2]-initial[2]);side=float(np.linalg.norm(current[:2]-initial[:2]))
+    if abs(rise-expected_rise)>.004 or rise<max(.003,expected_rise-.004):
+        raise RuntimeError(f'폰 들기/유지 실패: 예상 상승 {expected_rise*1000:.1f}mm, 실제 {rise*1000:.1f}mm')
+    if side>.008:raise RuntimeError(f'폰이 옆으로 밀렸습니다: {side*1000:.1f}mm')
+    if pose['upright_cos']<math.cos(math.radians(20)):raise RuntimeError('폰이 20도 이상 기울었습니다.')
+    return {'rise_m':rise,'horizontal_shift_m':side,'pose':pose,'source':'Gazebo model pose; not camera'}
+
+class PawnTracker:
+    def __init__(self,sim,log_path):
+        from geometry_msgs.msg import PoseStamped
+        from rclpy.qos import qos_profile_sensor_data
+        self.sim=sim;self.pose=None;self.error=None;self.sequence=0
+        self.sub=sim.node.create_subscription(PoseStamped,'/chess/grasp_pawn_pose',self.receive,qos_profile_sensor_data)
+        self.log=open(log_path,'a',encoding='utf-8')
+        self.bridge=None
+        try:
+            self.bridge=subprocess.Popen(['ros2','run','ros_gz_bridge','parameter_bridge',
+                '/chess/grasp_pawn_pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose'],
+                stdout=self.log,stderr=subprocess.STDOUT,start_new_session=True)
+        except BaseException:
+            self.close();raise
+    def receive(self,msg):
+        # Dedicated publisher emits ONLY the top-level pawn model relative to its world parent.
+        # Gazebo may omit the root world's frame string.
+        if msg.header.frame_id not in ('','world','chess_grasp_test'):
+            self.error='폰 pose 기준 프레임이 예상과 다릅니다: '+msg.header.frame_id
+            return
+        try:self.pose=pose_values(msg);self.sequence+=1
+        except ValueError as e:self.error=str(e)
+    def fresh(self,timeout=5):
+        previous=self.sequence;end=time.monotonic()+timeout
+        while self.sequence==previous:
+            if self.error:raise RuntimeError(self.error)
+            if self.bridge.poll() is not None:raise RuntimeError('폰 pose 브리지 종료. runs/grasp_pose_bridge.log 확인')
+            if time.monotonic()>end:raise TimeoutError('폰 pose 미수신. git pull 후 --grasp-test 장면을 다시 시작하세요.')
+            self.sim.ros.spin_once(self.sim.node,timeout_sec=.1)
+        return dict(self.pose)
+    def hold_check(self,baseline,expected_rise,seconds=3):
+        begin=self.sim.node.get_clock().now().nanoseconds/1e9
+        end=time.monotonic()+30;result=None;samples=0
+        while time.monotonic()<end:
+            result=check_lift(self.fresh(),baseline,expected_rise);samples+=1
+            elapsed=self.sim.node.get_clock().now().nanoseconds/1e9-begin
+            if elapsed>=seconds and samples>=3:
+                result.update(hold_sim_seconds=elapsed,samples=samples)
+                return result
+        raise TimeoutError('폰 유지 확인 중 시뮬레이션 시간 진행이 없습니다.')
+    def close(self):
+        self.sim.node.destroy_subscription(self.sub)
+        if self.bridge is not None and self.bridge.poll() is None:
+            try:
+                os.killpg(self.bridge.pid,signal.SIGTERM)
+                try:self.bridge.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    os.killpg(self.bridge.pid,signal.SIGKILL);self.bridge.wait(timeout=3)
+            except ProcessLookupError:pass
+        self.log.close()

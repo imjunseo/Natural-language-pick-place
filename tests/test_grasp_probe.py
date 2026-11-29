@@ -19,12 +19,14 @@ class GraspProbeTests(unittest.TestCase):
             pieces=[m for m in world.findall('model') if m.get('name').startswith(('white_','black_'))]
             self.assertEqual([p.get('name') for p in pieces],['white_pawn_e2'])
             self.assertEqual(pieces[0].findtext('static'),'false')
+            self.assertEqual(pieces[0].findtext('plugin/topic'),'/chess/grasp_pawn_pose')
+            self.assertEqual(pieces[0].findtext('plugin/publish_model_pose'),'true')
             self.assertIsNotNone(pieces[0].find('link/inertial'))
             self.assertEqual(world.find("model[@name='chessboard']/static").text,'true')
     def test_contact_path_goes_down_and_returns(self):
         m=ArmModel(fixture());plans=build_preview(m,np.zeros(5))
         heights=[p['target_xyz_m'][2] for p in plans]
-        self.assertEqual(heights,[.12,.08,.05,GRASP_Z,.05,.08,.12])
+        self.assertEqual(heights,[.12,.08,.05,GRASP_Z,GRASP_Z+.005,.05,.08,.12])
         for plan in plans:
             np.testing.assert_allclose(m.forward(plan['target_rad'])[:3,3],plan['target_xyz_m'],atol=1e-6)
     def test_default_clearance_rejects_contact_height(self):

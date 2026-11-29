@@ -35,6 +35,14 @@ def prepare(source, models_dir, output, grasp_test=False):
                     world.remove(model)
                 else:
                     model.find('static').text='false'
+                    plugin=ET.SubElement(model,'plugin',filename='gz-sim-pose-publisher-system',
+                                         name='gz::sim::systems::PosePublisher')
+                    for key,value in {'publish_model_pose':'true','publish_link_pose':'false',
+                                      'publish_visual_pose':'false','publish_collision_pose':'false',
+                                      'publish_sensor_pose':'false','publish_nested_model_pose':'false',
+                                      'use_pose_vector_msg':'false','update_frequency':'20',
+                                      'topic':'/chess/grasp_pawn_pose'}.items():
+                        ET.SubElement(plugin,key).text=value
     names=[m.get('name') for m in world.findall('model')]
     if len(names)!=len(set(names)): raise ValueError('중복 모델 이름이 있습니다.')
     output.parent.mkdir(parents=True,exist_ok=True)

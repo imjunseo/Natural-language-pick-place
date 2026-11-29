@@ -9,10 +9,11 @@ from pathlib import Path
 import numpy as np
 from .arm_kinematics import ArmModel
 from .arm_approach import Simulator,make_plan,ROOT
+from .object_feedback import PawnTracker
 
 OPEN=.25
 CLOSE=.10
-GRASP_Z=.0225
+GRASP_Z=.015
 
 def check_scene():
     result=subprocess.run(['gz','topic','-l'],capture_output=True,text=True,timeout=8)
@@ -44,7 +45,7 @@ def probe_targets():
     data=json.loads((ROOT/'sim/square_centers.json').read_text())['squares']['e2']
     return [(name,np.array([data['x'],data['y'],z])) for name,z in
             [('hover',.12),('descend_80mm',.08),('descend_50mm',.05),('grasp_height',GRASP_Z),
-             ('lift_50mm',.05),('lift_80mm',.08),('lift_120mm',.12)]]
+             ('test_lift_5mm',GRASP_Z+.005),('lift_50mm',.05),('lift_80mm',.08),('lift_120mm',.12)]]
 
 def build_preview(model,start):
     plans=[];q=np.array(start,dtype=float)
@@ -59,7 +60,7 @@ def main():
     p.add_argument('--urdf',default='runs/omx_f.urdf')
     p.add_argument('--execute',action='store_true')
     p.add_argument('--release',action='store_true',help='시험 후 현재 위치에서 그리퍼 열기만 실행. 물체가 떨어질 수 있음')
-    args=p.parse_args();sim=None;records=[]
+    args=p.parse_args();sim=None;tracker=None;records=[]
     out=ROOT/'runs/grasp_probe.json'
     try:
         model=ArmModel(Path(args.urdf).read_text())
@@ -76,6 +77,12 @@ def main():
             records.extend(plans)
             print('계산만 완료. --execute일 때 관절 명령을 전송합니다. 실제 파지 여부는 화면으로 확인해야 합니다.')
             return 0
+        tracker=PawnTracker(sim,ROOT/'runs/grasp_pose_bridge.log')
+        baseline=tracker.fresh()
+        expected=np.array([.1025,-.0175,.005])
+        if np.linalg.norm(np.array(baseline['xyz_m'])[:2]-expected[:2])>.003 or abs(baseline['xyz_m'][2]-.005)>.003:
+            raise RuntimeError('폰이 초기 e2 위치에 있지 않습니다. 시험 장면을 새로 시작하세요.')
+        records.append({'stage':'pawn_baseline','pose':baseline})
         # Snapshot plan is re-derived from fresh measured joints before each stage.
         for index,(name,target) in enumerate(probe_targets()):
             if index==1:
@@ -83,12 +90,26 @@ def main():
             print('실행:',name,flush=True)
             plan=make_plan(model,target,sim.sample.copy(),terminal_zone=target)
             feedback=sim.execute(plan,model)
+            feedback['gripper_observed_rad']=[sim.positions.get('gripper_joint_1'),sim.positions.get('gripper_joint_2')]
+            feedback['pawn_pose']=tracker.fresh()
             records.append({'stage':name,'plan':plan,'feedback':feedback})
             if name=='grasp_height':
                 print('그리퍼 닫기. 접촉 시 목표각에 도달하지 않을 수 있습니다.')
-                records.append({'stage':'close','feedback':grip(sim,CLOSE,False)})
-        records.append({'status':'lift-completed-grasp-unverified'})
-        print('팔 상승 완료. 폰도 함께 올라왔는지 화면으로 확인해서 알려주세요. 자동 파지 성공 판정은 아닙니다.')
+                closed=grip(sim,CLOSE,False)
+                closed['pawn_pose']=tracker.fresh()
+                records.append({'stage':'close','feedback':closed})
+            if name.startswith(('test_lift','lift_')):
+                print('폰 상승·유지 확인:',name,flush=True)
+                try:
+                    check=tracker.hold_check(baseline,float(target[2])-GRASP_Z)
+                except Exception as e:
+                    records.append({'stage':name+'_verification','status':'failed','reason':str(e),
+                                    'pawn_pose':tracker.pose})
+                    raise
+                records.append({'stage':name+'_verification','status':'passed','feedback':check})
+                print('폰 위치 확인: 상승',round(check['rise_m']*1000,1),'mm',flush=True)
+        records.append({'status':'simulator-pose-lift-hold-verified'})
+        print('폰 모델 좌표 기준으로 상승·유지 확인 완료. 실제 접촉 모습도 화면에서 확인해 주세요. 카메라 검증은 아닙니다.')
         print('그리퍼는 닫힌 상태로 유지합니다.')
         return 0
     except (Exception,KeyboardInterrupt) as e:
@@ -99,7 +120,10 @@ def main():
         return 1
     finally:
         out.parent.mkdir(parents=True,exist_ok=True)
-        out.write_text(json.dumps(records,indent=2),encoding='utf-8')
+        log_text=json.dumps(records,indent=2)
+        out.write_text(log_text,encoding='utf-8')
+        out.with_name('grasp_probe_'+str(time.time_ns())+'.json').write_text(log_text,encoding='utf-8')
+        if tracker:tracker.close()
         if sim:sim.close()
 
 if __name__=='__main__':raise SystemExit(main())
