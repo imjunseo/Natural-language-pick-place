@@ -1,0 +1,115 @@
+"""Carry an already verified, held pawn horizontally in the isolated Gazebo scene.
+
+This intentionally has no gripper-open action and never performs placement.  It is
+the transport-only step between a verified pick/hold and a future, separate,
+placement experiment.
+"""
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .arm_approach import ROOT, ArmExecutionError, Simulator, make_plan
+from .arm_kinematics import ArmModel
+from .grasp_probe import check_scene
+from .hold_inspect import inspect_current
+from .object_feedback import PawnTracker
+from .original_contacts import original_mesh_info
+from .carry_geometry import tallest_piece_top
+
+
+def squares():
+    return json.loads((ROOT / 'sim/square_centers.json').read_text())['squares']
+
+
+def source_square_status(pose, square, tolerance=.006):
+    """Reject an accidental command if the currently held pawn is not at source."""
+    target=squares()[square]
+    error=float(np.linalg.norm(np.array(pose['xyz_m'][:2])-np.array([target['x'],target['y']])))
+    if error>tolerance:
+        raise RuntimeError(f'현재 폰이 {square} 부근에 있지 않습니다: 수평 오차 {error*1000:.1f}mm')
+    return {'source_square':square,'source_xy_error_m':error}
+
+
+def destination_square_status(pose, square, tolerance=.004):
+    """Check only the carried XY centre; this is not a placement verification."""
+    target=squares()[square]
+    error=float(np.linalg.norm(np.array(pose['xyz_m'][:2])-np.array([target['x'],target['y']])))
+    if error>tolerance:
+        raise RuntimeError(f'운반 후 폰 중심이 {square} 중심에서 {error*1000:.1f}mm 벗어났습니다.')
+    return {'destination_square':square,'destination_xy_error_m':error,
+            'scope':'held-pawn XY transport only; not released placement verification'}
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--from-square',default='e2')
+    p.add_argument('--to-square',default='e4')
+    p.add_argument('--urdf',default='runs/omx_f.urdf')
+    p.add_argument('--prehold-seconds',type=float,default=3.)
+    p.add_argument('--posthold-seconds',type=float,default=5.)
+    args=p.parse_args()
+    board=squares()
+    if args.from_square not in board or args.to_square not in board:
+        p.error('출발/도착 칸이 잘못되었습니다.')
+    if args.from_square==args.to_square:p.error('출발 칸과 도착 칸은 달라야 합니다.')
+    if not 3<=args.prehold_seconds<=10 or not 3<=args.posthold_seconds<=10:
+        p.error('유지 검사 시간은 각각 3~10초입니다.')
+
+    sim=None;tracker=None
+    result={'from_square':args.from_square,'to_square':args.to_square,
+            'scope':'transport only; gripper remains closed; no release or placement command'}
+    try:
+        check_scene()
+        model=ArmModel(Path(args.urdf).read_text())
+        sim=Simulator(model)
+        result['original_mesh']=original_mesh_info(sim.robot_description)
+        tracker=PawnTracker(sim,ROOT/'runs/carry_current_bridge.log',with_contacts=True,model=model)
+        tracker.contacts.fresh()
+
+        initial=tracker.fresh()
+        result['source_check']=source_square_status(initial,args.from_square)
+        print('운반 전 읽기 전용 파지 유지 검사:',flush=True)
+        result['prehold']=inspect_current(sim,model,tracker,args.prehold_seconds,
+                                          tallest_piece_top(ROOT/'sim/models'))
+
+        # Preserve the measured height from the successful current hold.  This
+        # avoids assuming a fixed pawn-to-TCP offset after real contact seating.
+        tcp=model.forward(sim.sample)[:3,3]
+        target=np.array([board[args.to_square]['x'],board[args.to_square]['y'],tcp[2]])
+        plan=make_plan(model,target,sim.sample.copy(),terminal_zone=target)
+        plan['stage']='held_horizontal_transport'
+        plan['from_square']=args.from_square;plan['to_square']=args.to_square
+        plan['scope']='transport only; no gripper or placement command; no arm mesh collision check'
+        result['plan']=plan
+        print('실행: 파지 유지 수평 운반',args.from_square+' -> '+args.to_square,flush=True)
+        result['motion_feedback']=sim.execute(plan,model)
+
+        print('운반 후 읽기 전용 파지 유지 검사:',flush=True)
+        result['posthold']=inspect_current(sim,model,tracker,args.posthold_seconds,
+                                           tallest_piece_top(ROOT/'sim/models'))
+        result['destination_check']=destination_square_status(result['posthold']['final_pose'],args.to_square)
+        result['status']='held-transport-verified'
+        print('수평 운반·유지 확인 완료. 그리퍼는 닫힌 상태이며, 아직 내려놓지는 않았습니다.',flush=True)
+        return 0
+    except (Exception,KeyboardInterrupt) as e:
+        result.update(status='not-verified',reason=str(e))
+        if isinstance(e,ArmExecutionError):result['arm_feedback']=e.feedback
+        if tracker is not None:result['pawn_pose']=tracker.pose
+        print('수평 운반 시험 중단:',e,flush=True)
+        return 1
+    finally:
+        if tracker and tracker.contacts:
+            result['contact_trace']=str(tracker.contacts.path)
+        out=ROOT/'runs/carry_current.json';out.parent.mkdir(parents=True,exist_ok=True)
+        text=json.dumps(result,indent=2,ensure_ascii=False)
+        out.write_text(text,encoding='utf-8')
+        out.with_name('carry_current_'+str(time.time_ns())+'.json').write_text(text,encoding='utf-8')
+        if tracker:tracker.close()
+        if sim:sim.close()
+
+
+if __name__=='__main__':raise SystemExit(main())
