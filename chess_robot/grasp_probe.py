@@ -88,8 +88,12 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--urdf',default='runs/omx_f.urdf')
     p.add_argument('--execute',action='store_true')
+    p.add_argument('--close-angle',type=float,default=CLOSE,help='닫기 비교시험 목표(rad), 0.05~0.15; 기본0.10')
     p.add_argument('--release',action='store_true',help='시험 후 현재 위치에서 그리퍼 열기만 실행. 물체가 떨어질 수 있음')
-    args=p.parse_args();sim=None;tracker=None;records=[]
+    args=p.parse_args()
+    if not .05<=args.close_angle<=.15:
+        p.error('--close-angle은 0.05~0.15rad 범위여야 합니다.')
+    sim=None;tracker=None;records=[{'stage':'parameters','close_angle_rad':args.close_angle,'grasp_z_m':GRASP_Z}]
     out=ROOT/'runs/grasp_probe.json'
     try:
         model=ArmModel(Path(args.urdf).read_text())
@@ -100,7 +104,7 @@ def main():
             records.append({'stage':'release','feedback':grip(sim,OPEN,True)})
             return 0
         plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5))
-        print('시험: e2 폰 하나 / 동적 물리 접촉 / 그리퍼 열기 0.25rad, 닫기 목표 0.10rad')
+        print(f'시험: e2 폰 하나 / 동적 물리 접촉 / 그리퍼 열기 0.25rad, 닫기 목표 {args.close_angle:.3f}rad')
         print('TCP 파지 높이:',GRASP_Z,'m; 접근·상승 높이: 0.12m')
         if not sim:
             records.extend(plans)
@@ -124,7 +128,7 @@ def main():
             records.append({'stage':name,'plan':plan,'feedback':feedback})
             if name=='grasp_height':
                 print('그리퍼 닫기. 접촉 시 목표각에 도달하지 않을 수 있습니다.')
-                closed=grip(sim,CLOSE,False)
+                closed=grip(sim,args.close_angle,False)
                 closed['pawn_pose']=tracker.fresh()
                 records.append({'stage':'close','feedback':closed})
             if name.startswith(('test_lift','lift_')):
