@@ -44,6 +44,15 @@ def destination_square_status(pose, square, tolerance=.004):
             'scope':'held-pawn XY transport only; not released placement verification'}
 
 
+def transport_targets(start_tcp, destination, segments=2):
+    """Split transport into stopped, low-acceleration horizontal segments."""
+    start=np.asarray(start_tcp,dtype=float)
+    finish=np.array([destination['x'],destination['y'],start[2]],dtype=float)
+    if start.shape!=(3,) or not np.isfinite(start).all() or not 2<=segments<=4:
+        raise ValueError('운반 시작 TCP 또는 구간 수가 잘못되었습니다.')
+    return [start+(finish-start)*index/segments for index in range(1,segments+1)]
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--from-square',default='e2')
@@ -51,6 +60,7 @@ def main():
     p.add_argument('--urdf',default='runs/omx_f.urdf')
     p.add_argument('--prehold-seconds',type=float,default=3.)
     p.add_argument('--posthold-seconds',type=float,default=5.)
+    p.add_argument('--segments',type=int,default=2,help='정지 검사가 포함된 수평 운반 구간 수, 기본 2')
     args=p.parse_args()
     board=squares()
     if args.from_square not in board or args.to_square not in board:
@@ -58,6 +68,7 @@ def main():
     if args.from_square==args.to_square:p.error('출발 칸과 도착 칸은 달라야 합니다.')
     if not 3<=args.prehold_seconds<=10 or not 3<=args.posthold_seconds<=10:
         p.error('유지 검사 시간은 각각 3~10초입니다.')
+    if not 2<=args.segments<=4:p.error('--segments 범위: 2~4')
 
     sim=None;tracker=None
     result={'from_square':args.from_square,'to_square':args.to_square,
@@ -79,14 +90,19 @@ def main():
         # Preserve the measured height from the successful current hold.  This
         # avoids assuming a fixed pawn-to-TCP offset after real contact seating.
         tcp=model.forward(sim.sample)[:3,3]
-        target=np.array([board[args.to_square]['x'],board[args.to_square]['y'],tcp[2]])
-        plan=make_plan(model,target,sim.sample.copy(),terminal_zone=target)
-        plan['stage']='held_horizontal_transport'
-        plan['from_square']=args.from_square;plan['to_square']=args.to_square
-        plan['scope']='transport only; no gripper or placement command; no arm mesh collision check'
-        result['plan']=plan
-        print('실행: 파지 유지 수평 운반',args.from_square+' -> '+args.to_square,flush=True)
-        result['motion_feedback']=sim.execute(plan,model)
+        result['segments']=[]
+        for index,target in enumerate(transport_targets(tcp,board[args.to_square],args.segments),start=1):
+            if tracker.contacts is not None:tracker.contacts.stage=f'transport_segment_{index}'
+            plan=make_plan(model,target,sim.sample.copy(),terminal_zone=target)
+            plan.update(stage=f'held_horizontal_transport_{index}_of_{args.segments}',
+                        from_square=args.from_square,to_square=args.to_square,
+                        scope='transport only; no gripper or placement command; no arm mesh collision check')
+            print(f'실행: 파지 유지 수평 운반 {index}/{args.segments}',args.from_square+' -> '+args.to_square,flush=True)
+            feedback=sim.execute(plan,model)
+            if tracker.contacts is not None:tracker.contacts.stage=f'transport_segment_{index}_hold'
+            print(f'구간 {index}/{args.segments} 운반 후 유지 검사:',flush=True)
+            hold=inspect_current(sim,model,tracker,3.,tallest_piece_top(ROOT/'sim/models'))
+            result['segments'].append({'plan':plan,'motion_feedback':feedback,'hold':hold})
 
         print('운반 후 읽기 전용 파지 유지 검사:',flush=True)
         result['posthold']=inspect_current(sim,model,tracker,args.posthold_seconds,

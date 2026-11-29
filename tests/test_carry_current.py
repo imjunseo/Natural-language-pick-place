@@ -1,5 +1,5 @@
 import unittest
-from chess_robot.carry_current import source_square_status,destination_square_status
+from chess_robot.carry_current import source_square_status,destination_square_status,transport_targets
 
 
 def pose(x,y):
@@ -16,3 +16,12 @@ class CarryCurrentTests(unittest.TestCase):
         self.assertLess(destination_square_status(pose(.1728,-.0178),'e4')['destination_xy_error_m'],.004)
         with self.assertRaises(RuntimeError):
             destination_square_status(pose(.18,-.0175),'e4')
+
+    def test_transport_is_split_at_same_safe_height(self):
+        targets=transport_targets([.1025,-.0175,.074],{'x':.1725,'y':-.0175},2)
+        self.assertEqual(len(targets),2)
+        self.assertAlmostEqual(targets[0][0],.1375)
+        self.assertAlmostEqual(targets[0][2],.074)
+        self.assertAlmostEqual(targets[-1][0],.1725)
+        with self.assertRaises(ValueError):
+            transport_targets([.1,0,.07],{'x':.17,'y':0},1)
