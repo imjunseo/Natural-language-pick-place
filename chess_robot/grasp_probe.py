@@ -113,6 +113,7 @@ def main():
     p.add_argument('--grasp-height',type=float,default=GRASP_Z,help='TCP 파지 높이(m), 0.0125~0.0225; 기본0.015')
     p.add_argument('--lift-min-seconds',type=float,default=8.,help='들고 상승하는 구간의 최소 시간만 변경; 2~8초, 기본8')
     p.add_argument('--stop-height',type=float,default=.12,help='최종 TCP 상승 높이(m), 0.05~0.12; 기본0.12')
+    p.add_argument('--contact-diagnostics',action='store_true',help='원본 메시의 접촉점/법선/힘/회전 모멘트 기록')
     p.add_argument('--release',action='store_true',help='시험 후 현재 위치에서 그리퍼 열기만 실행. 물체가 떨어질 수 있음')
     args=p.parse_args()
     if not .05<=args.close_angle<=.15:
@@ -120,12 +121,15 @@ def main():
     if not math.isfinite(args.lift_min_seconds) or not 2<=args.lift_min_seconds<=8:p.error('--lift-min-seconds 범위: 2~8')
     if not math.isfinite(args.stop_height) or not .05<=args.stop_height<=.12:p.error('--stop-height 범위: 0.05~0.12')
     if not math.isfinite(args.grasp_height) or not .0125<=args.grasp_height<=.0225:p.error('--grasp-height 범위: 0.0125~0.0225m')
-    sim=None;tracker=None;records=[{'stage':'parameters','close_angle_rad':args.close_angle,'grasp_z_m':args.grasp_height,'lift_min_seconds':args.lift_min_seconds,'stop_height_m':args.stop_height}]
+    sim=None;tracker=None;records=[{'stage':'parameters','close_angle_rad':args.close_angle,'grasp_z_m':args.grasp_height,'lift_min_seconds':args.lift_min_seconds,'stop_height_m':args.stop_height,'contact_diagnostics':args.contact_diagnostics}]
     out=ROOT/'runs/grasp_probe.json'
     try:
         model=ArmModel(Path(args.urdf).read_text())
         if args.execute:
             check_scene();sim=Simulator(model)
+            if args.contact_diagnostics:
+                from .original_contacts import original_mesh_info
+                records[0]['original_mesh']=original_mesh_info(sim.robot_description)
         if args.release:
             if not sim:raise ValueError('--release에는 --execute가 필요합니다.')
             records.append({'stage':'release','feedback':grip(sim,OPEN,True)})
@@ -138,28 +142,45 @@ def main():
             records.extend(plans)
             print('계산만 완료. --execute일 때 관절 명령을 전송합니다. 실제 파지 여부는 화면으로 확인해야 합니다.')
             return 0
-        tracker=PawnTracker(sim,ROOT/'runs/grasp_pose_bridge.log')
+        tracker=PawnTracker(sim,ROOT/'runs/grasp_pose_bridge.log',with_contacts=args.contact_diagnostics,model=model)
         baseline=tracker.fresh()
         expected=np.array([.1025,-.0175,.005])
         if np.linalg.norm(np.array(baseline['xyz_m'])[:2]-expected[:2])>.003 or abs(baseline['xyz_m'][2]-.005)>.003:
             raise RuntimeError('폰이 초기 e2 위치에 있지 않습니다. 시험 장면을 새로 시작하세요.')
         records.append({'stage':'pawn_baseline','pose':baseline})
+        if tracker.contacts is not None:
+            initial=tracker.contacts.fresh()
+            for _ in range(9):
+                if any(p['kind']=='board' and p['pawn_body'] is not None for p in initial['pairs']):break
+                initial=tracker.contacts.fresh()
+            if not any(p['kind']=='board' and p['pawn_body'] is not None for p in initial['pairs']):
+                raise RuntimeError('초기 폰-보드 접촉 이름을 확인하지 못했습니다. 팔은 움직이지 않습니다.')
+            records.append({'stage':'contact_preflight','trace':str(tracker.contacts.path),'contacts':tracker.contacts.snapshot()})
+            print('원본 메시 접촉 기록 준비:',tracker.contacts.path,flush=True)
         # Snapshot plan is re-derived from fresh measured joints before each stage.
         for index,(name,target) in enumerate(probe_targets(args.stop_height,args.grasp_height)):
             if index==1:
+                if tracker.contacts is not None:tracker.contacts.stage='open'
                 print('그리퍼 열기');records.append({'stage':'open','feedback':grip(sim,OPEN,True)})
+            if tracker.contacts is not None:tracker.contacts.stage=name
             print('실행:',name,flush=True)
             plan=probe_plan(model,name,target,sim.sample.copy(),args.lift_min_seconds)
             feedback=sim.execute(plan,model)
             feedback['gripper_observed_rad']=[sim.positions.get('gripper_joint_1'),sim.positions.get('gripper_joint_2')]
             feedback['pawn_pose']=tracker.fresh()
+            if tracker.contacts is not None:feedback['contacts']=tracker.contacts.snapshot()
             records.append({'stage':name,'plan':plan,'feedback':feedback})
             if name=='grasp_height':
                 print('그리퍼 닫기. 접촉 시 목표각에 도달하지 않을 수 있습니다.')
+                if tracker.contacts is not None:tracker.contacts.stage='close'
                 closed=grip(sim,args.close_angle,False)
                 closed['pawn_pose']=tracker.fresh()
+                if tracker.contacts is not None:
+                    closed['contacts']=tracker.contacts.snapshot()
+                    print('닫기 접촉 요약:',json.dumps(closed['contacts'],ensure_ascii=False),flush=True)
                 records.append({'stage':'close','feedback':closed})
             if name.startswith(('test_lift','lift_')):
+                if tracker.contacts is not None:tracker.contacts.stage=name+'_hold'
                 print('폰 상승·유지 확인:',name,flush=True)
                 try:
                     check=tracker.hold_check(baseline,float(target[2])-args.grasp_height)
@@ -167,6 +188,9 @@ def main():
                     records.append({'stage':name+'_verification','status':'failed','reason':str(e),
                                     'pawn_pose':tracker.pose})
                     raise
+                if tracker.contacts is not None:
+                    check['contacts']=tracker.contacts.snapshot()
+                    print('유지 후 접촉 요약:',json.dumps(check['contacts'],ensure_ascii=False),flush=True)
                 records.append({'stage':name+'_verification','status':'passed','feedback':check})
                 print('폰 위치 확인: 상승',round(check['rise_m']*1000,1),'mm',flush=True)
                 if name==plans[-1]['stage'] and args.stop_height<.12:
@@ -184,8 +208,13 @@ def main():
         failure={'status':'blocked','reason':str(e)}
         if isinstance(e,GripFeedbackError):failure['gripper_feedback']=e.feedback
         if tracker:failure['pawn_pose']=tracker.pose
+        if tracker and tracker.contacts is not None:
+            failure['contact_trace']=str(tracker.contacts.path)
+            try:failure['contacts']=tracker.contacts.snapshot()
+            except Exception as diagnostic_error:failure['contact_error']=str(diagnostic_error)
         records.append(failure)
         print('시험 중단:',e)
+        if 'contacts' in failure:print('중단 접촉 요약:',json.dumps(failure['contacts'],ensure_ascii=False),flush=True)
         if sim is not None and sim.sample is not None:
             sim.pub.publish(sim.message(sim.sample,1.0))
         return 1

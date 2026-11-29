@@ -46,6 +46,7 @@ class Simulator:
             rclpy.spin_until_future_complete(self.node,future,timeout_sec=4)
             if not future.done() or future.result() is None:raise RuntimeError('실행 중 URDF 조회 실패')
             description=future.result().values[0].string_value
+            self.robot_description=description
             plugins=[p.text for p in ET.fromstring(description).findall('.//ros2_control/hardware/plugin')]
             if 'gz_ros2_control/GazeboSimSystem' not in plugins:
                 raise RuntimeError('Gazebo 제어 모델이 아닙니다. 이 코드는 실장비에서 실행하지 않습니다.')

@@ -6,7 +6,8 @@ import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 
-def prepare(source, models_dir, output, grasp_test=False):
+def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=False):
+    if contact_diagnostics and not grasp_test:raise ValueError("접촉 진단은 --grasp-test 장면 전용입니다.")
     source=Path(source);models_dir=Path(models_dir).resolve();output=Path(output)
     tree=ET.parse(source)
     world=tree.getroot().find('world')
@@ -28,6 +29,16 @@ def prepare(source, models_dir, output, grasp_test=False):
         index=list(world).index(include);world.remove(include);world.insert(index,model)
     if grasp_test:
         world.set('name','chess_grasp_test')
+        if contact_diagnostics:
+            if world.find("plugin[@name='gz::sim::systems::Contact']") is None:
+                ET.SubElement(world,'plugin',filename='gz-sim-contact-system',name='gz::sim::systems::Contact')
+            physics=world.find("plugin[@name='gz::sim::systems::Physics']")
+            if physics is None:raise ValueError('Physics 플러그인이 없습니다.')
+            contacts=physics.find('contacts')
+            if contacts is None:contacts=ET.SubElement(physics,'contacts')
+            include_names=contacts.find('include_entity_names')
+            if include_names is None:include_names=ET.SubElement(contacts,'include_entity_names')
+            include_names.text='true'
         for model in list(world.findall('model')):
             name=model.get('name','')
             if name.startswith(('white_','black_')):
@@ -35,6 +46,14 @@ def prepare(source, models_dir, output, grasp_test=False):
                     world.remove(model)
                 else:
                     model.find('static').text='false'
+                    if contact_diagnostics:
+                        body=model.find("link[@name='body']")
+                        sensor=ET.SubElement(body,'sensor',name='original_pawn_contacts',type='contact')
+                        ET.SubElement(sensor,'always_on').text='true'
+                        ET.SubElement(sensor,'update_rate').text='50'
+                        contact=ET.SubElement(sensor,'contact')
+                        ET.SubElement(contact,'collision').text='col'
+                        ET.SubElement(contact,'topic').text='/chess/grasp_contacts'
                     plugin=ET.SubElement(model,'plugin',filename='gz-sim-pose-publisher-system',
                                          name='gz::sim::systems::PosePublisher')
                     for key,value in {'publish_model_pose':'true','publish_link_pose':'false',
@@ -54,12 +73,14 @@ def main():
     p.add_argument('--output',default=str(ROOT/'runs/robot_world/chess_robot_world.sdf'))
     p.add_argument('--print-stem',action='store_true',help='vendor launch가 .sdf를 추가하므로 확장자를 뺀 절대경로 출력')
     p.add_argument('--grasp-test',action='store_true',help='동적 e2 폰 하나만 있는 접촉 시험 장면')
+    p.add_argument('--contact-diagnostics',action='store_true',help='원본 폰 접촉 센서 추가; 형상/제어 변경 없음')
     args=p.parse_args()
+    if args.contact_diagnostics and not args.grasp_test:p.error('--contact-diagnostics에는 --grasp-test가 필요합니다.')
     output=Path(args.output)
     if output.suffix!='.sdf':p.error('출력 확장자는 .sdf여야 합니다.')
     if args.grasp_test and args.output==str(ROOT/'runs/robot_world/chess_robot_world.sdf'):
         output=ROOT/'runs/robot_world/chess_grasp_test.sdf'
-    result=prepare(ROOT/'sim/chess_world.sdf',ROOT/'sim/models',output,args.grasp_test)
+    result=prepare(ROOT/'sim/chess_world.sdf',ROOT/'sim/models',output,args.grasp_test,args.contact_diagnostics)
     print(result.with_suffix('') if args.print_stem else result)
 
 if __name__=='__main__':main()
