@@ -10,7 +10,7 @@ def setup(context):
     import subprocess
     import xacro
     from ament_index_python.packages import get_package_share_directory
-    from launch.actions import IncludeLaunchDescription,RegisterEventHandler,SetEnvironmentVariable
+    from launch.actions import IncludeLaunchDescription,RegisterEventHandler,SetEnvironmentVariable,Shutdown
     from launch.event_handlers import OnProcessExit
     from launch.launch_description_sources import PythonLaunchDescriptionSource
     from launch.substitutions import LaunchConfiguration
@@ -18,8 +18,10 @@ def setup(context):
     from launch_ros.parameter_descriptions import ParameterValue
     from chess_robot.torque_limits import bounded_original_urdf,verify_sdf_limits
     world=Path(LaunchConfiguration('world').perform(context)).resolve()
-    if not world.is_file() or ET.parse(world).getroot().find('world').get('name')!='chess_grasp_test':
-        raise ValueError('chess_grasp_test 장면 전용 실행 파일입니다.')
+    world_element = ET.parse(world).getroot().find('world') if world.is_file() else None
+    world_name = world_element.get('name') if world_element is not None else None
+    if world_name not in ('chess_grasp_test', 'chess_full_board_test'):
+        raise ValueError('지원하지 않는 로봇 시험 장면입니다.')
     if any(c.isspace() for c in str(world)):raise ValueError('공백 없는 프로젝트 경로를 사용하세요.')
     effort=float(LaunchConfiguration('gripper_effort_limit').perform(context))
     desc=Path(get_package_share_directory('open_manipulator_description'))
@@ -40,18 +42,24 @@ def setup(context):
     gazebo=IncludeLaunchDescription(PythonLaunchDescriptionSource(str(ros_gz/'launch/gz_sim.launch.py')),
         launch_arguments={'gz_args':f'{world} -r -v 1'}.items())
     spawn=Node(package='ros_gz_sim',executable='create',output='screen',
-        arguments=['-world','chess_grasp_test','-topic','robot_description','-name','omx_f',
+        arguments=['-world',world_name,'-topic','robot_description','-name','omx_f',
                    '-x','0','-y','0','-z','0','-allow_renaming','false'])
-    states=Node(package='controller_manager',executable='spawner',arguments=['joint_state_broadcaster'],output='screen')
-    arm=Node(package='controller_manager',executable='spawner',arguments=['arm_controller',
+    states=Node(package='controller_manager',executable='spawner',arguments=['joint_state_broadcaster','--switch-timeout','20'],output='screen')
+    arm=Node(package='controller_manager',executable='spawner',arguments=['arm_controller','--switch-timeout','20',
         '--controller-ros-args','-r /arm_controller/joint_trajectory:=/leader/joint_trajectory'],output='screen')
     clock=Node(package='ros_gz_bridge',executable='parameter_bridge',
         arguments=['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'],output='screen')
+    camera = []
+    if world_element.find("model[@name='overhead_camera']") is not None:
+        camera.append(Node(package='ros_gz_bridge', executable='parameter_bridge',
+                            arguments=['/chess/camera@sensor_msgs/msg/Image[gz.msgs.Image'],
+                            output='screen'))
     resources=SetEnvironmentVariable(name='GZ_SIM_RESOURCE_PATH',value=f'{bringup/"worlds"}:{desc.parent}')
     return [resources,
         RegisterEventHandler(OnProcessExit(target_action=spawn,on_exit=[states])),
-        RegisterEventHandler(OnProcessExit(target_action=states,on_exit=[arm])),
-        clock,gazebo,robot,spawn]
+        RegisterEventHandler(OnProcessExit(target_action=states,on_exit=lambda event, _: [arm] if event.returncode == 0
+                                           else [Shutdown(reason='joint_state_broadcaster activation failed')])),
+        clock,gazebo,robot,spawn,*camera]
 
 def generate_launch_description():
     from launch import LaunchDescription

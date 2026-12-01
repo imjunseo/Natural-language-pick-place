@@ -1,13 +1,55 @@
 """Expand local primitive chess models into one SDF for the vendor OMX launch."""
 import argparse
 import copy
+import math
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 ROOT=Path(__file__).resolve().parents[1]
 
-def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=False):
-    if contact_diagnostics and not grasp_test:raise ValueError("접촉 진단은 --grasp-test 장면 전용입니다.")
+COMPACT_WORLD = 'chess_full_board_test'
+COMPACT_SQUARE_M = .025
+COMPACT_CENTER_X_M = .125
+COMPACT_BOUNDS = (.025, .225, -.10, .10)
+COMPACT_CAMERA_PARK = (.105, .17, .13)
+
+
+def compact_square(square):
+    """Board rotated so the robot is beside the center of the a-file."""
+    file = ord(square[0]) - ord('a')
+    rank = int(square[1]) - 1
+    return ((file + 1.5) * COMPACT_SQUARE_M, (rank - 3.5) * COMPACT_SQUARE_M)
+
+
+def configure_compact_board(world):
+    world.set('name', COMPACT_WORLD)
+    board = world.find("model[@name='chessboard']")
+    board.find('pose').text = f'{COMPACT_CENTER_X_M} 0 0 0 0 {math.pi / 2}'
+    scale = .20 / .28
+    for element in board.findall('.//box/size'):
+        size = [float(value) for value in element.text.split()]
+        size[:2] = [value * scale for value in size[:2]]
+        element.text = ' '.join(f'{value:.6f}' for value in size)
+    for element in board.findall('.//visual/pose'):
+        pose = [float(value) for value in element.text.split()]
+        pose[:2] = [value * scale for value in pose[:2]]
+        element.text = ' '.join(f'{value:.6f}' for value in pose)
+    for model in world.findall('model'):
+        name = model.get('name')
+        if name.startswith(('white_', 'black_')):
+            x, y = compact_square(name.rsplit('_', 1)[-1])
+            model.find('pose').text = f'{x:.6f} {y:.6f} 0.005 0 0 {math.pi / 2}'
+    camera = world.find("model[@name='overhead_camera']")
+    if camera is not None:
+        height = .005 + (.55 - .005) * scale
+        camera.find('pose').text = f'{COMPACT_CENTER_X_M} 0 {height:.8f} 0 {math.pi / 2} {math.pi / 2}'
+
+
+def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=False,*,no_camera=False,two_pawn_test=False,full_board_test=False):
+    if full_board_test and grasp_test:
+        raise ValueError('전체 보드 시험과 파지 시험은 각각 별도 장면입니다.')
+    if two_pawn_test and not grasp_test: raise ValueError('두 폰 시험은 --grasp-test 장면 전용입니다.')
+    if contact_diagnostics and not (grasp_test or full_board_test):raise ValueError("접촉 진단은 --grasp-test 장면 전용입니다.")
     source=Path(source);models_dir=Path(models_dir).resolve();output=Path(output)
     tree=ET.parse(source)
     world=tree.getroot().find('world')
@@ -27,8 +69,16 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
         if pose is None: pose=ET.SubElement(model,'pose')
         pose.text=include.findtext('pose','0 0 0 0 0 0')
         index=list(world).index(include);world.remove(include);world.insert(index,model)
-    if grasp_test:
-        world.set('name','chess_grasp_test')
+    if no_camera:
+        for element in (world.find("model[@name='overhead_camera']"),
+                        world.find("plugin[@filename='gz-sim-sensors-system']")):
+            if element is not None:
+                world.remove(element)
+    if full_board_test:
+        configure_compact_board(world)
+    if grasp_test or (full_board_test and contact_diagnostics):
+        if grasp_test:
+            world.set('name','chess_grasp_test')
         if contact_diagnostics:
             if world.find("plugin[@name='gz::sim::systems::Contact']") is None:
                 ET.SubElement(world,'plugin',filename='gz-sim-contact-system',name='gz::sim::systems::Contact')
@@ -39,12 +89,22 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
             include_names=contacts.find('include_entity_names')
             if include_names is None:include_names=ET.SubElement(contacts,'include_entity_names')
             include_names.text='true'
+        active = {'white_pawn_e2'}
+        if two_pawn_test:
+            import json
+            square = json.loads((ROOT/'sim/square_centers.json').read_text())['squares']['d4']
+            black = world.find("model[@name='black_pawn_d7']")
+            black.set('name', 'black_pawn_d4')
+            black.find('pose').text = f"{square['x']} {square['y']} {square['z']} 0 0 0"
+            active.add('black_pawn_d4')
         for model in list(world.findall('model')):
             name=model.get('name','')
             if name.startswith(('white_','black_')):
-                if name!='white_pawn_e2':
-                    world.remove(model)
+                if name not in active:
+                    if grasp_test:
+                        world.remove(model)
                 else:
+                    suffix = '' if name == 'white_pawn_e2' else '/'+name
                     model.find('static').text='false'
                     if contact_diagnostics:
                         body=model.find("link[@name='body']")
@@ -53,14 +113,14 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
                         ET.SubElement(sensor,'update_rate').text='50'
                         contact=ET.SubElement(sensor,'contact')
                         ET.SubElement(contact,'collision').text='col'
-                        ET.SubElement(contact,'topic').text='/chess/grasp_contacts'
+                        ET.SubElement(contact,'topic').text='/chess/grasp_contacts'+suffix
                     plugin=ET.SubElement(model,'plugin',filename='gz-sim-pose-publisher-system',
                                          name='gz::sim::systems::PosePublisher')
                     for key,value in {'publish_model_pose':'true','publish_link_pose':'false',
                                       'publish_visual_pose':'false','publish_collision_pose':'false',
                                       'publish_sensor_pose':'false','publish_nested_model_pose':'false',
                                       'use_pose_vector_msg':'false','update_frequency':'20',
-                                      'topic':'/chess/grasp_pawn_pose'}.items():
+                                      'topic':'/chess/grasp_pawn_pose'+suffix}.items():
                         ET.SubElement(plugin,key).text=value
     names=[m.get('name') for m in world.findall('model')]
     if len(names)!=len(set(names)): raise ValueError('중복 모델 이름이 있습니다.')
@@ -74,13 +134,19 @@ def main():
     p.add_argument('--print-stem',action='store_true',help='vendor launch가 .sdf를 추가하므로 확장자를 뺀 절대경로 출력')
     p.add_argument('--grasp-test',action='store_true',help='동적 e2 폰 하나만 있는 접촉 시험 장면')
     p.add_argument('--contact-diagnostics',action='store_true',help='원본 폰 접촉 센서 추가; 형상/제어 변경 없음')
+    p.add_argument('--no-camera', action='store_true', help='카메라와 영상 렌더링 센서를 제외')
+    p.add_argument('--two-pawn-test', action='store_true')
+    p.add_argument('--full-board-test', action='store_true')
     args=p.parse_args()
-    if args.contact_diagnostics and not args.grasp_test:p.error('--contact-diagnostics에는 --grasp-test가 필요합니다.')
+    if args.contact_diagnostics and not (args.grasp_test or args.full_board_test):p.error('--contact-diagnostics에는 --grasp-test가 필요합니다.')
     output=Path(args.output)
     if output.suffix!='.sdf':p.error('출력 확장자는 .sdf여야 합니다.')
+    if args.full_board_test and args.output==str(ROOT/'runs/robot_world/chess_robot_world.sdf'):
+        output=ROOT/'runs/robot_world/chess_full_board_test.sdf'
     if args.grasp_test and args.output==str(ROOT/'runs/robot_world/chess_robot_world.sdf'):
-        output=ROOT/'runs/robot_world/chess_grasp_test.sdf'
-    result=prepare(ROOT/'sim/chess_world.sdf',ROOT/'sim/models',output,args.grasp_test,args.contact_diagnostics)
+        name = 'chess_two_pawn_test.sdf' if args.two_pawn_test else 'chess_grasp_test.sdf'
+        output=ROOT/'runs/robot_world'/name
+    result=prepare(ROOT/'sim/chess_world.sdf',ROOT/'sim/models',output,args.grasp_test,args.contact_diagnostics,no_camera=args.no_camera,two_pawn_test=args.two_pawn_test,full_board_test=args.full_board_test)
     print(result.with_suffix('') if args.print_stem else result)
 
 if __name__=='__main__':main()

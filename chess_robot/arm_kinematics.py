@@ -97,12 +97,13 @@ class ArmModel:
         if not solutions:raise ValueError('관절 한계와 목표 자세를 만족하는 해가 없습니다.')
         return max(solutions,key=lambda item:item[:2])[2]
 
-    def preview_path(self,start,goal,terminal_zone=None):
+    def preview_path(self,start,goal,terminal_zone=None,*,board_bounds=(.05, .33, -.14, .14)):
         """Coarse link-centerline clearance only, not mesh/self collision checking."""
         start=np.asarray(start);goal=np.asarray(goal)
         for q in [start,goal]:
             if q.shape!=(5,) or not np.isfinite(q).all():raise ValueError('관절각이 잘못되었습니다.')
             if any(v<lo or v>hi for v,(lo,hi) in zip(q,self.limits)):raise ValueError('URDF 관절 범위 초과')
+        xmin, xmax, ymin, ymax = board_bounds
         for t in np.linspace(0,1,101):
             _,points=self.forward(start+(goal-start)*t,True)
             for segment,(a,b) in enumerate(zip(points,points[1:])):
@@ -110,6 +111,6 @@ class ArmModel:
                     x,y,z=point
                     allowed=(terminal_zone is not None and segment==len(points)-2
                              and np.linalg.norm(point[:2]-np.asarray(terminal_zone)[:2])<.03 and z>=.01)
-                    if .05<=x<=.33 and abs(y)<=.14 and z<.065 and not allowed:
+                    if xmin<=x<=xmax and ymin<=y<=ymax and z<.065 and not allowed:
                         raise ValueError('보드 위 링크 중심선 높이가 65mm 미만입니다. 이 경로는 실행하지 않습니다.')
         return {'check':'coarse-centerline-only; mesh/self-collision NOT checked'}

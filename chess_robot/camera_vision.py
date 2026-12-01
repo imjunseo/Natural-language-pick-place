@@ -76,6 +76,56 @@ def capture_ros(topic, timeout):
     finally:
         node.destroy_subscription(sub); node.destroy_node(); rclpy.shutdown()
 
+def compact_board_scores(topic='/chess/camera'):
+    frame = capture_ros(topic, 8.)
+    if frame.shape[:2] != (640, 640):
+        raise ValueError('20cm 전체 배치의 카메라 검증에는 640x640 영상이 필요합니다.')
+    _, scores, _ = analyze(frame, SAMPLE_CORNERS)
+    return scores
+
+
+def verify_compact_move_camera(before, source, destination, after=None):
+    """Compare occupancy signals from the same parked camera view."""
+    if before[source]['white_fraction'] <= .18 or before[destination]['white_fraction'] > .18:
+        raise RuntimeError(f'카메라에서 {source} 출발 폰과 빈 {destination}을 확인하지 못했습니다.')
+    if after is None:
+        return
+    if (after[source]['white_fraction'] > .18 or after[destination]['white_fraction'] <= .18
+            or before[source]['white_fraction'] - after[source]['white_fraction'] < .12
+            or after[destination]['white_fraction'] - before[destination]['white_fraction'] < .12):
+        raise RuntimeError(f'카메라에서 {source} → {destination} 이동을 확인하지 못했습니다.')
+    changed = [square for square, scores in before.items() if square not in (source, destination)
+               and any(abs(value - after[square][kind]) >= .12 for kind, value in scores.items())]
+    if changed:
+        raise RuntimeError('카메라에서 주변 칸의 변화가 감지됐습니다: ' + ', '.join(changed))
+
+
+def verify_test_pawn_camera(square, *, topic='/chess/camera'):
+    """Check the white pawn and return the measured square scores."""
+    image = capture_ros(topic, 8.)
+    if image.shape[:2] != (640, 640):
+        raise ValueError('물리 시험 카메라 보정은 640x640 영상이 필요합니다.')
+    # In the isolated scene, the arm and its shadow add dark pixels around the pawn.
+    _, scores, _ = analyze(image, SAMPLE_CORNERS)
+    white = {cell for cell, score in scores.items() if score['white_fraction'] > .18}
+    if white != {square}:
+        observed = ', '.join(sorted(white)) or '없음'
+        raise RuntimeError(f'카메라에서 {square}의 흰 폰을 확인하지 못했습니다. 감지한 흰 칸: {observed}')
+    return scores
+
+
+def verify_dark_pawn_transfer(before, after, source, destination):
+    """Compare images captured with the arm parked at the same pose."""
+    source_before = before[source]['black_fraction']
+    destination_after = after[destination]['black_fraction']
+    source_drop = source_before - after[source]['black_fraction']
+    destination_rise = destination_after - before[destination]['black_fraction']
+    if (source_before <= .18 or destination_after <= .18
+            or source_drop < .12 or destination_rise < .12):
+        raise RuntimeError(f'카메라에서 흑 폰 이동 {source} → {destination}을 확인하지 못했습니다. '
+                           f'출발 칸 감소 {source_drop:.0%}, 도착 칸 증가 {destination_rise:.0%}.')
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     source=p.add_mutually_exclusive_group(required=True)

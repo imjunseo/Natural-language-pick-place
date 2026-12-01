@@ -3,6 +3,8 @@ import argparse
 import hashlib
 import json
 import math
+import re
+import subprocess
 import time
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -30,23 +32,25 @@ def execution_feedback(model,observed,goal,target,elapsed,planned,wall):
             'criteria':{'planned_time_complete':elapsed>=planned,'joint_error_ok':joint_error<.005,
                         'tcp_error_ok':tcp_error<.0007,'tool_direction_ok':direction_error<.015}}
 
-def make_plan(model,target,start,terminal_zone=None,*,tool_yaw=None):
+def make_plan(model,target,start,terminal_zone=None,*,tool_yaw=None,min_seconds=8.,max_joint_speed=.25,board_bounds=None):
     start=np.asarray(start,dtype=float)
     goal=model.solve_vertical(target,start) if tool_yaw is None else model.solve_vertical(target,start,tool_yaw=tool_yaw)
-    checks=model.preview_path(start,goal,terminal_zone)
+    path_options = {} if board_bounds is None else {'board_bounds': board_bounds}
+    checks=model.preview_path(start,goal,terminal_zone,**path_options)
     error=float(np.linalg.norm(model.forward(goal)[:3,3]-target))
     # Cubic interpolation with zero endpoint velocities peaks at 1.5*delta/T.
-    rate=min(.25,*model.speeds)
-    duration=max(8.0,.1+1.5*float(np.max(np.abs(goal-start)))/rate)
+    rate=min(max_joint_speed,*model.speeds)
+    duration=max(min_seconds,.1+1.5*float(np.max(np.abs(goal-start)))/rate)
     return {'joint_names':NAMES,'start_rad':start.tolist(),'target_rad':goal.tolist(),
             'target_xyz_m':[float(v) for v in target],'fk_target_xyz_m':model.forward(goal)[:3,3].tolist(),
             'fk_error_m':error,'duration_sim_s':duration,'checks':checks,
             'tool_frame':'end_effector_link','tool_direction':'local +X points world -Z',
             'scope':'hover only; no mesh/self collision check; no grasp'}
 
-def straight_line_plan(model, target, start, tool_yaw, *, speed):
+def straight_line_plan(model, target, start, tool_yaw, *, speed, board_bounds=None, min_seconds=8.):
     """Sample a straight TCP path with a smooth start and stop."""
-    plan = make_plan(model, target, start, terminal_zone=target, tool_yaw=tool_yaw)
+    plan = make_plan(model, target, start, terminal_zone=target, tool_yaw=tool_yaw, board_bounds=board_bounds,
+                     min_seconds=min_seconds)
     start_tcp = model.forward(start)[:3, 3]
     delta = np.asarray(target) - start_tcp
     distance = float(np.linalg.norm(delta))
@@ -58,7 +62,10 @@ def straight_line_plan(model, target, start, tool_yaw, *, speed):
         progress = fraction**3 * (10 + fraction * (-15 + 6 * fraction))
         xyz = start_tcp + delta * progress
         angles.append(model.solve_vertical(xyz, angles[-1], tool_yaw=tool_yaw))
-        model.preview_path(angles[-2], angles[-1], target)
+        if board_bounds is None:
+            model.preview_path(angles[-2], angles[-1], target)
+        else:
+            model.preview_path(angles[-2], angles[-1], target, board_bounds=board_bounds)
     velocities = np.gradient(angles, duration / count, axis=0)
     velocities[[0, -1]] = 0.
     # Check the actual cubic segments, whose interior differs from linear joint interpolation.
@@ -109,7 +116,7 @@ class Simulator:
             actual=ArmModel(description)
             if not np.allclose(actual.origins,expected.origins) or not np.allclose(actual.limits,expected.limits):
                 raise RuntimeError('실행 중 모델과 저장 URDF의 관절 기하/한계가 다릅니다.')
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 12
             while True:
                 clock_ready = self.node.get_clock().now().nanoseconds > 0
                 motion_ready = self.sample is not None and self.pub.get_subscription_count() > 0
@@ -117,7 +124,7 @@ class Simulator:
                     break
                 if time.monotonic() >= deadline:
                     if not clock_ready:
-                        raise TimeoutError('5초 안에 시뮬레이션 /clock을 수신하지 못했습니다. Gazebo가 실행 중인지 확인하세요.')
+                        raise TimeoutError('12초 안에 시뮬레이션 /clock을 수신하지 못했습니다. Gazebo가 실행 중인지 확인하세요.')
                     raise TimeoutError('관절 상태 또는 /leader/joint_trajectory 구독자 대기 시간 초과')
                 rclpy.spin_once(self.node, timeout_sec=.1)
         except BaseException:
@@ -146,7 +153,8 @@ class Simulator:
         sim_start=self.node.get_clock().now().nanoseconds/1e9
         self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample,waypoints=plan.get('waypoints')))
         wall_start=time.monotonic()
-        deadline=wall_start+plan['duration_sim_s']*5+15
+        deadline=wall_start+plan['duration_sim_s']*8+40
+        sim_deadline=plan['duration_sim_s']+10
         stable=0;last=self.sequence
         try:
             while time.monotonic()<deadline:
@@ -159,6 +167,8 @@ class Simulator:
                 good=(elapsed>=plan['duration_sim_s'] and np.max(np.abs(self.sample-goal))<.005
                       and np.linalg.norm(tcp[:3,3]-target)<.0007
                       and np.linalg.norm(tcp[:3,0]-[0,0,-1])<.015)
+                if elapsed > sim_deadline:
+                    break
                 stable=stable+1 if good else 0
                 if stable>=3:
                     return {'observed_angles_rad':self.sample.tolist(),'observed_tcp_xyz_m':tcp[:3,3].tolist(),
@@ -178,6 +188,8 @@ def main():
     p.add_argument('--urdf',default='runs/omx_f.urdf')
     p.add_argument('--square',default='e2')
     p.add_argument('--height',type=float,default=.12,help='월드 기준 TCP 높이(m); hover는 0.10~0.20만 허용')
+    p.add_argument('--camera-park', action='store_true', help='전체 배치의 카메라 촬영 자세')
+    p.add_argument('--full-board-test', action='store_true', help='20×20cm 전체 배치 위 접근 시험')
     p.add_argument('--execute',action='store_true',help='실행 중 Gazebo 모델 확인 후 관절 명령 전송')
     args=p.parse_args()
     sim=None
@@ -187,9 +199,25 @@ def main():
         if args.square not in data['squares']:raise ValueError('체스 칸 이름이 잘못되었습니다.')
         raw=Path(args.urdf).read_text();model=ArmModel(raw)
         square=data['squares'][args.square];target=np.array([square['x'],square['y'],args.height])
+        plan_options = {}
+        if args.full_board_test:
+            from .prepare_robot_world import COMPACT_BOUNDS, COMPACT_CAMERA_PARK, COMPACT_WORLD, compact_square
+            target[:2] = compact_square(args.square)
+            if args.height < .12:
+                raise ValueError('전체 배치 접근은 TCP 높이 120mm 이상에서 시작합니다.')
+            plan_options.update(tool_yaw=math.pi / 2, board_bounds=COMPACT_BOUNDS)
+            if args.camera_park:
+                target = np.array(COMPACT_CAMERA_PARK)
+                plan_options.update(tool_yaw=None, min_seconds=2., max_joint_speed=.6)
+            if args.execute:
+                topics = subprocess.run(['gz', 'topic', '-l'], check=True, capture_output=True,
+                                        text=True, timeout=8).stdout
+                worlds = set(re.findall(r'^/world/([^/]+)/stats$', topics, re.MULTILINE))
+                if worlds != {COMPACT_WORLD}:
+                    raise RuntimeError('Gazebo에서 --full-board-test 장면 하나를 실행하세요.')
         if args.execute:sim=Simulator(model)
         start=sim.sample.copy() if sim else np.zeros(5)
-        plan=make_plan(model,target,start)
+        plan=make_plan(model,target,start,**plan_options)
         plan.update(square=args.square,urdf_sha256=hashlib.sha256(raw.encode()).hexdigest(),
                     mode='gazebo-hover' if sim else 'preview-assuming-zero-joints')
         out=ROOT/'runs/arm_approach.json';out.parent.mkdir(parents=True,exist_ok=True)

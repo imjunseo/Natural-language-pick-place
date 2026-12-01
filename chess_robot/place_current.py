@@ -1,12 +1,13 @@
 """Lower and release the held pawn in the isolated Gazebo grasp scene."""
 
+import argparse
 import json
 import math
 import time
 
 import numpy as np
 
-from .arm_approach import ROOT, ArmExecutionError, Simulator, straight_line_plan
+from .arm_approach import ROOT, ArmExecutionError, Simulator, make_plan, straight_line_plan
 from .arm_kinematics import ArmModel
 from .carry_current import TransportMonitor, destination_square_status
 from .carry_geometry import pawn_lowest_z, tallest_piece_top
@@ -16,7 +17,8 @@ from .object_feedback import PawnTracker
 from .original_contacts import original_mesh_info
 
 
-def verify_placement(sim, tracker, board_z, seconds):
+def verify_placement(sim, tracker, board_z, seconds, square, *, full_board=False):
+    minimum_contacts = 3 if seconds == 0 else 10
     begin = None
     reference = None
     contacts = set()
@@ -28,19 +30,19 @@ def verify_placement(sim, tracker, board_z, seconds):
         if tracker.contacts.error or frame is None or not 0 <= now - frame['received_sim_s'] <= .15:
             raise RuntimeError('내려놓기 검사의 최신 접촉 데이터를 받지 못했습니다.')
         kinds = {pair['kind'] for pair in frame['pairs'] if pair['pawn_body'] is not None}
-        center = destination_square_status(pose, 'e4')
+        center = destination_square_status(pose, square, full_board=full_board)
         if pose['upright_cos'] < math.cos(math.radians(5)):
             raise RuntimeError('내려놓은 폰의 기울기가 5도를 초과했습니다.')
         height_error = abs(pawn_lowest_z(pose) - board_z)
         if height_error > .001 or kinds != {'board'}:
-            raise RuntimeError('폰이 e4 보드 위에 놓였는지, 손가락과 분리됐는지 확인하지 못했습니다.')
+            raise RuntimeError(f'폰이 {square} 보드 위에 놓였는지, 손가락과 분리됐는지 확인하지 못했습니다.')
         xyz = np.asarray(pose['xyz_m'])
         if begin is None:
             begin, reference = now, xyz
         if now < begin or np.linalg.norm(xyz - reference) > .001:
             raise RuntimeError('내려놓기 검사 중 폰 위치 또는 시뮬레이션 시간이 변했습니다.')
         contacts.add(tracker.contacts.sequence)
-        if now - begin >= seconds and len(contacts) >= 10:
+        if now - begin >= seconds and len(contacts) >= minimum_contacts:
             return {'destination_xy_error_m': center['destination_xy_error_m'],
                     'hold_sim_s': now - begin, 'board_height_error_m': height_error,
                     'contact_samples': len(contacts), 'final_pose': pose}
@@ -48,21 +50,31 @@ def verify_placement(sim, tracker, board_z, seconds):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--full-board-test', action='store_true')
+    parser.add_argument('--to-square', choices=('e3', 'e4', 'd3'), default='e4')
+    parser.add_argument('--entity', choices=('white_pawn_e2', 'black_pawn_d4'), default='white_pawn_e2')
+    parser.add_argument('--quick-checks', action='store_true', help='하강 전 고정 유지 대기를 생략')
+    parser.add_argument('--camera-clear', action='store_true', help='팔을 촬영 칸 옆으로 이동')
+    args = parser.parse_args()
+    from .prepare_robot_world import COMPACT_BOUNDS, COMPACT_CAMERA_PARK
+    bounds = COMPACT_BOUNDS if args.full_board_test else None
+    square = args.to_square
     sim = tracker = None
-    result = {'square': 'e4', 'stage': 'preflight', 'descent': []}
+    result = {'square': square, 'stage': 'preflight', 'descent': []}
     try:
-        check_scene()
+        check_scene(args.full_board_test)
         model = ArmModel((ROOT / 'runs/omx_f.urdf').read_text())
         sim = Simulator(model)
         result['original_mesh'] = original_mesh_info(sim.robot_description)
-        tracker = PawnTracker(sim, ROOT / 'runs/place_current_bridge.log', with_contacts=True, model=model)
+        tracker = PawnTracker(sim, ROOT / 'runs/place_current_bridge.log', with_contacts=True, model=model, entity=args.entity)
         tracker.contacts.fresh()
-        destination_square_status(tracker.fresh(), 'e4')
+        destination_square_status(tracker.fresh(), square, full_board=args.full_board_test)
         obstacle_top = tallest_piece_top(ROOT / 'sim/models')
-        hold = inspect_current(sim, model, tracker, 3., obstacle_top)
+        hold = inspect_current(sim, model, tracker, 0. if args.quick_checks else 3., obstacle_top)
         result['prehold'] = hold
         pose = hold['final_pose']
-        destination_square_status(pose, 'e4')
+        destination_square_status(pose, square, full_board=args.full_board_test)
         tcp = model.forward(sim.sample)
         tool_yaw = math.atan2(-tcp[0, 1], tcp[1, 1])
         board_z = json.loads((ROOT / 'sim/square_centers.json').read_text())['board_top_z_m']
@@ -73,41 +85,39 @@ def main():
         if target[2] - release_z >= .004:
             raise RuntimeError('현재 파지 높이에서는 보드 가까이 폰을 놓을 수 없습니다.')
 
-        # Check the whole descent before starting it. Replan each move from feedback.
-        targets = [start + (target - start) * fraction for fraction in (1/3, 2/3, 1.)]
-        joints = sim.sample.copy()
-        for point in targets:
-            plan = straight_line_plan(model, point, joints, tool_yaw, speed=.003)
-            joints = np.asarray(plan['target_rad'])
-
-        for index, point in enumerate(targets, 1):
-            result['stage'] = tracker.contacts.stage = f'place_descent_{index}'
-            print(f'e4 수직 하강 {index}/{len(targets)}', flush=True)
-            plan = straight_line_plan(model, point, sim.sample.copy(), tool_yaw, speed=.003)
-            segment = {'plan': plan}
-            result['descent'].append(segment)
-            tracker.contacts.fresh()
-            tracker.fresh()
-            monitor = TransportMonitor(sim, model, tracker, pose, tcp, board_z, clearance_margin=0.)
-            segment['feedback'] = sim.execute(plan, model, monitor=monitor)
+        result['stage'] = tracker.contacts.stage = 'place_descent'
+        print(f'{square} 수직 하강', flush=True)
+        plan = straight_line_plan(model, target, sim.sample.copy(), tool_yaw, speed=.005, board_bounds=bounds)
+        segment = {'plan': plan}
+        result['descent'].append(segment)
+        tracker.contacts.fresh()
+        tracker.fresh()
+        monitor = TransportMonitor(sim, model, tracker, pose, tcp, board_z, clearance_margin=0.)
+        segment['feedback'] = sim.execute(plan, model, monitor=monitor)
 
         release_pose = tracker.fresh()
         result['pre_release_bottom_margin_m'] = margin = pawn_lowest_z(release_pose) - board_z
-        destination_square_status(release_pose, 'e4')
+        destination_square_status(release_pose, square, full_board=args.full_board_test)
         if not 0 < margin < .006:
             raise RuntimeError(f'놓기 직전 폰 하단 간격이 범위를 벗어났습니다 ({margin*1000:.1f}mm).')
         result['stage'] = tracker.contacts.stage = 'place_release'
-        print('e4에서 그리퍼 열기', flush=True)
-        result['release'] = grip(sim, OPEN, True)
-        result['after_release'] = verify_placement(sim, tracker, board_z, 1.)
+        print(f'{square}에서 그리퍼 열기', flush=True)
+        result['release'] = grip(sim, OPEN, True, quick=args.quick_checks)
+        result['after_release'] = verify_placement(sim, tracker, board_z, 0. if args.quick_checks else 1., square, full_board=args.full_board_test)
 
         result['stage'] = tracker.contacts.stage = 'place_retreat'
-        print('팔 수직 상승 후 e4 상태 확인', flush=True)
-        retreat = straight_line_plan(model, start, sim.sample.copy(), tool_yaw, speed=.006)
+        print(f'팔 수직 상승 후 {square} 상태 확인', flush=True)
+        retreat = straight_line_plan(model, start, sim.sample.copy(), tool_yaw, speed=.012 if args.quick_checks else .009, board_bounds=bounds)
         result['retreat'] = sim.execute(retreat, model)
-        result['final'] = verify_placement(sim, tracker, board_z, 3.)
+        if args.camera_clear:
+            result['stage'] = tracker.contacts.stage = 'place_camera_clear'
+            print('가상 카메라 시야 밖으로 빈 팔 이동', flush=True)
+            park = np.array(COMPACT_CAMERA_PARK if args.full_board_test else [.105, .10, .13])
+            park_plan = make_plan(model, park, sim.sample.copy(), min_seconds=2., max_joint_speed=.6, board_bounds=bounds)
+            result['camera_clear'] = sim.execute(park_plan, model)
+        result['final'] = verify_placement(sim, tracker, board_z, 3., square, full_board=args.full_board_test)
         result['status'] = 'placement-verified'
-        print('e4 내려놓기·유지 확인 완료', flush=True)
+        print(f'{square} 내려놓기·유지 확인 완료', flush=True)
         return 0
     except (Exception, KeyboardInterrupt) as error:
         result.update(status='not-verified', reason=str(error))

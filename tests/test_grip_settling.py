@@ -2,6 +2,14 @@ import unittest
 from chess_robot.grasp_probe import GripSettler,GripFeedbackError
 
 class GripSettlingTests(unittest.TestCase):
+    def test_quick_close_requires_contact_and_three_stable_samples(self):
+        settling = GripSettler(.10, False, minimum_seconds=1.)
+        for seq in range(1, 4):
+            self.assertIsNone(settling.update(seq, 1.1, .19, -.19, 0., 0., contact_ready=False))
+        for seq in (4, 5):
+            self.assertIsNone(settling.update(seq, 1.2, .19, -.19, 0., 0.))
+        self.assertEqual(settling.update(6, 1.3, .19, -.19, 0., 0.)['settled_samples'], 3)
+
     def test_transient_asymmetry_can_settle(self):
         s=GripSettler(.10,False)
         self.assertIsNone(s.update(1,4,.16,-.23,.1,-.1))

@@ -30,7 +30,7 @@ bash sim/place_current.sh
 초기 상태의 테스트 장면을 별도 WSL 터미널에서 시작한다.
 
 ```bash
-bash sim/start_robot.sh --grasp-test --contact-diagnostics --gripper-effort-limit 0.1
+bash sim/start_robot.sh --grasp-test --contact-diagnostics --gripper-effort-limit 0.15
 ```
 
 `Configured and activated arm_controller`가 출력되면 다른 터미널에서 실행한다.
@@ -39,7 +39,7 @@ bash sim/start_robot.sh --grasp-test --contact-diagnostics --gripper-effort-limi
 bash sim/move_e2_e4.sh
 ```
 
-e2에서 두 손가락이 닫히는 축을 e4 이동 방향에 맞춘다. 파지·상승, 두 구간의 수평 운반, 내려놓기 순으로 실행하며, 어느 단계든 실패하면 다음 단계로 넘어가기 전에 종료한다. 각 단계의 결과는 `runs/grasp_probe.json`, `runs/carry_current.json`, `runs/place_current.json`에 기록된다. 다시 실행하려면 초기 e2 상태로 Gazebo를 새로 시작한다.
+e2에서 두 손가락이 닫히는 축을 운반 방향에 맞춘다. 통합 실행에서는 중간 상승에서 연속 피드백을 확인하고 운반 중간의 정지 대기를 생략한다. e3 운반은 한 구간으로 연속 이동한다. 통합 실행의 수평 운반 속도 목표는 1.25mm/s이며, 빈 팔의 이동은 파지 직전까지 더 빠르게 하고, 그리퍼 개폐 명령은 0.85초로 설정한다. 운반 전후와 하강 전에는 고정 시간 대신 새로운 접촉·위치 샘플을 확인한다. 내려놓은 뒤 팔이 물러난 상태에서 최종 3초 검사는 유지한다. 폰을 든 수직 하강은 5mm/s를 유지하며 이동 중 접촉과 미끄러짐을 감시한다. --no-camera는 가상 카메라 영상만 끄며 Gazebo 화면과 접촉 검사는 유지된다. 개별 진단 명령은 기존 유지 검사 시간을 사용한다. 파지·상승, 수평 운반, 내려놓기 순으로 실행하며, 어느 단계든 실패하면 다음 단계로 넘어가기 전에 종료한다. 각 단계의 결과는 `runs/grasp_probe.json`, `runs/carry_current.json`, `runs/place_current.json`에 기록된다. 다시 실행하려면 초기 e2 상태로 Gazebo를 새로 시작한다.
 
 ## 자연어 명령으로 실행
 
@@ -50,4 +50,90 @@ source ~/chess_robot_venv/bin/activate
 python -m chess_robot --backend gazebo-arm --command 'e2 폰을 e4로 옮겨'
 ```
 
-`e2e4`도 입력할 수 있다. 현재 물리 팔 명령은 초기 배치의 e2 폰을 e4로 이동하는 한 수를 지원한다. Gazebo에서 하강, 분리, 팔 후퇴 후 안정성까지 확인하면 논리 보드에 이동을 반영하고 `runs/session.jsonl`에 기록한다. 검증 중 실패하면 기존 FEN을 기록하고 실행을 중단한다.
+`e2e4`도 입력할 수 있다. 현재 물리 팔 명령은 초기 배치의 e2 폰을 e3 또는 e4로 옮기는 한 수를 지원한다. e3 예시는 `e2 폰을 e3로 옮겨`다. Gazebo에서 하강, 분리, 팔 후퇴 후 안정성까지 확인하면 논리 보드에 이동을 반영하고 `runs/session.jsonl`에 기록한다. 검증 중 실패하면 기존 FEN을 기록하고 실행을 중단한다.
+
+
+## 가상 카메라 검증
+
+위 명령으로 카메라가 켜진 초기 시험 장면을 시작한다. 카메라 브리지는 함께 시작한다.
+ROS 환경이 로드된 WSL 터미널에서 실행한다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/chess_robot_venv/bin/activate
+python -m chess_robot --backend gazebo-arm --camera-verify --command 'e2 폰을 e3로 옮겨'
+```
+
+이동 전에는 e2, 이동 후에는 명령에 지정된 칸에서 흰 폰을 확인한다.
+팔이 보드를 가리지 않도록 내려놓은 뒤 옆으로 이동한다.
+Gazebo 접촉·안정성 검사와 영상 검사가 모두 통과해야 논리 보드를 갱신한다.
+현재 영상 검사는 동적 흰 폰 하나가 있는 640×640 Gazebo 시험 장면을 대상으로 한다.
+
+
+## 같은 장면에서 백·흑·백 세 수 실행
+
+별도 시험 배치의 백 e2 폰과 흑 d4 폰만 Gazebo에 둔다. 체스 규칙 검사용 FEN에는 양쪽 킹이 포함된다.
+
+```bash
+bash sim/start_robot.sh --two-pawn-test --contact-diagnostics --gripper-effort-limit 0.15
+```
+
+다른 WSL 터미널에서 실행한다.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/chess_robot_venv/bin/activate
+python -m chess_robot --backend gazebo-arm --two-pawn-test --camera-verify \
+  --command '백 e2 폰을 e3로 옮겨' \
+  --command '흑 d4 폰을 d3로 옮겨' \
+  --command '백 e3 폰을 e4로 옮겨'
+```
+
+앞선 수의 내려놓기가 확인된 뒤 같은 장면에서 다음 수를 시작한다. 세 번째 수는 처음 e2에서 출발한 흰 폰을 e3에서 다시 집는다. 세 수 모두 Gazebo 접촉과 위치를 검증한다. 카메라 검증을 켜면 백 폰의 위치도 확인하고, 흑 차례에는 팔을 같은 위치로 물린 전후 영상에서 d4의 어두운 픽셀 감소와 d3의 증가를 함께 확인한다. 영상 검증에 실패한 수는 논리 보드에 반영하지 않는다.
+
+## 20×20cm 전체 배치 접근 시험
+
+팔 베이스 기준점에서 격자까지 25mm를 두고 a파일 옆 중앙에 팔을 놓는다.
+격자는 25mm 칸 64개이며, 기물 32개의 기존 크기를 사용한다. 이 시험에서 기물은 고정한다.
+탑뷰 카메라와 ROS 영상 브리지는 장면과 함께 시작한다.
+
+```bash
+cd ~/chess_robot_junseo
+bash sim/start_robot.sh --full-board-test
+```
+
+다른 WSL 터미널에서 120mm 높이의 접근을 실행한다.
+
+```bash
+cd ~/chess_robot_junseo
+source /opt/ros/jazzy/setup.bash
+source ~/omx_ws/install/setup.bash
+source ~/chess_robot_venv/bin/activate
+python -m chess_robot.arm_approach --full-board-test --urdf runs/original_limited_robot.urdf --square h8 --execute
+```
+
+`--square`로 접근할 칸을 바꿀 수 있다. `--execute`를 빼면 경로 계산만 수행한다.
+이 단계는 전체 배치 위에서 팔이 접근하는 시험이다. 기물 파지와 메시 충돌 검증은 별도 단계다.
+
+## 20×20cm 전체 배치에서 e2 → e4
+
+기물 32개를 초기 배치로 두고 e2 백 폰을 동적 모델로 설정한다.
+다른 기물은 고정 충돌체다. e2에서는 손가락 닫힘 축을 판의 파일 방향에 맞추고 0.17rad로 연 채 팔 끝 높이 33mm까지 수직 접근한다. 손가락이 열린 목표에서 크게 벗어나면 닫기 전에 중단한다. 파지 중 대상 폰과 주변 물체의 접촉이 확인되면 해당 충돌체 이름을 기록하고 중단한다. 팔 전체의 메시 간섭 검증은 별도로 필요하다.
+
+```bash
+cd ~/chess_robot_junseo
+bash sim/start_robot.sh --full-board-test --contact-diagnostics --gripper-effort-limit 0.15
+```
+
+다른 WSL 터미널에서 통합 명령을 실행한다.
+
+```bash
+cd ~/chess_robot_junseo
+source /opt/ros/jazzy/setup.bash
+source ~/omx_ws/install/setup.bash
+source ~/chess_robot_venv/bin/activate
+python -m chess_robot --backend gazebo-arm --full-board-test --command 'e2 폰을 e4로 옮겨'
+```
+
+팔을 같은 위치에 둔 전후 영상에서 출발·도착 칸의 흰색 픽셀 변화와 나머지 칸의 색상 점수를 비교한다.
+접촉·위치·영상 검사가 통과해야 논리 보드를 갱신한다. 이 시험은 초기 배치에서 e2 → e4 한 수를 지원한다.

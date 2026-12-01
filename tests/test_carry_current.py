@@ -23,5 +23,6 @@ class CarryCurrentTests(unittest.TestCase):
         self.assertAlmostEqual(targets[0][0],.1375)
         self.assertAlmostEqual(targets[0][2],.074)
         self.assertAlmostEqual(targets[-1][0],.1725)
+        self.assertEqual(len(transport_targets([.1,0,.07],{'x':.17,'y':0},1)), 1)
         with self.assertRaises(ValueError):
-            transport_targets([.1,0,.07],{'x':.17,'y':0},1)
+            transport_targets([.1,0,.07],{'x':.17,'y':0},0)

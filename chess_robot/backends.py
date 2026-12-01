@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 import chess
@@ -54,25 +55,80 @@ class GazeboPoseBackend:
         # Never pretend a service acknowledgement is camera verification.
         return False
 
+TWO_PAWN_FEN = '7k/8/8/8/3p4/8/4P3/K7 w - - 0 1'
+TWO_PAWN_SEQUENCE = ('e2e3', 'd4d3', 'e3e4')
+
 class GazeboArmBackend:
-    """Execute the verified e2 pawn sequence in the isolated contact scene."""
+    """Move pawns in the isolated Gazebo contact scenes."""
 
     label = 'gazebo-arm-e2-e4'
 
-    def __init__(self, board):
-        if board.fen() != chess.STARTING_FEN:
+    def __init__(self, board, *, camera_verify=False,two_pawn_test=False,full_board_test=False):
+        if board.fen() != (TWO_PAWN_FEN if two_pawn_test else chess.STARTING_FEN):
             raise ValueError('물리 팔 시험은 초기 보드 상태만 지원합니다.')
         self.verified_plan = None
+        self.camera_verify = camera_verify or full_board_test
+        self.full_board_test = full_board_test
+        self.two_pawn_test = two_pawn_test
+        if full_board_test:
+            self.label = 'gazebo-arm-full-board'
+        elif two_pawn_test:
+            self.label = 'gazebo-arm-two-pawn'
 
     def execute(self, plan):
         self.verified_plan = None
-        if (plan['before_fen'] != chess.STARTING_FEN or plan['uci'] != 'e2e4' or
-                plan['transfers'] != [{'entity': 'white_pawn_e2', 'from': 'e2', 'to': 'e4'}]):
-            raise CommandError('현재 Gazebo 물리 팔은 초기 배치의 e2 폰 → e4 이동만 지원합니다.')
+        moves = {'e2e3': ('white_pawn_e2', 'e2', 'e3'),
+                 'e2e4': ('white_pawn_e2', 'e2', 'e4')}
+        if self.full_board_test:
+            moves = {'e2e4': moves['e2e4']}
+        expected = chess.Board()
+        if self.two_pawn_test:
+            moves = {'e2e3': moves['e2e3'], 'd4d3': ('black_pawn_d4', 'd4', 'd3'),
+                     'e3e4': ('white_pawn_e2', 'e3', 'e4')}
+            expected = chess.Board(TWO_PAWN_FEN)
+            for previous_move in TWO_PAWN_SEQUENCE:
+                if previous_move == plan['uci']:
+                    break
+                expected.push_uci(previous_move)
+        move = moves.get(plan['uci'])
+        if move is None:
+            raise CommandError('이 물리 시험 장면에서 지원하지 않는 이동입니다.')
+        entity, source, destination = move
+        before = chess.Board(plan['before_fen'])
+        expected_fen = expected.fen()
+        if (before.fen() != expected_fen or
+                plan['transfers'] != [{'entity': entity, 'from': source, 'to': destination}]):
+            raise CommandError('이 물리 시험 장면의 이동 순서와 배치가 일치하지 않습니다.')
         # The script returns zero only after the placement and post-retreat checks pass.
-        result = subprocess.run(['bash', str(ROOT / 'sim/move_e2_e4.sh')], cwd=ROOT)
+        command = ['bash', str(ROOT / 'sim/move_e2_e4.sh'), destination]
+        if source == 'e3':
+            command.extend(['--from-square', source])
+        black_move = entity == 'black_pawn_d4'
+        if self.full_board_test:
+            from .camera_vision import compact_board_scores, verify_compact_move_camera
+            park = subprocess.run(
+                [sys.executable, '-m', 'chess_robot.arm_approach', '--full-board-test', '--camera-park',
+                 '--urdf', 'runs/original_limited_robot.urdf', '--execute'], cwd=ROOT)
+            if park.returncode:
+                raise RuntimeError('전체 배치 카메라 촬영 자세로 이동하지 못했습니다.')
+            before_scores = compact_board_scores()
+            verify_compact_move_camera(before_scores, source, destination)
+            command.extend(['--full-board-test', '--camera-clear'])
+        elif self.camera_verify:
+            from .camera_vision import verify_dark_pawn_transfer, verify_test_pawn_camera
+            print('가상 카메라로 출발 위치 확인 중', flush=True)
+            before_scores = verify_test_pawn_camera('e3' if black_move else source)
+            command.append('--camera-clear')
+        result = subprocess.run(command, cwd=ROOT)
         if result.returncode:
             raise RuntimeError(f'Gazebo 파지·운반·내려놓기 실패 (종료 코드 {result.returncode}).')
+        if self.full_board_test:
+            verify_compact_move_camera(before_scores, source, destination, compact_board_scores())
+        elif self.camera_verify:
+            print('가상 카메라로 도착 위치 확인 중', flush=True)
+            after_scores = verify_test_pawn_camera('e3' if black_move else destination)
+            if black_move:
+                verify_dark_pawn_transfer(before_scores, after_scores, source, destination)
         self.verified_plan = plan
 
     def verify(self, plan):

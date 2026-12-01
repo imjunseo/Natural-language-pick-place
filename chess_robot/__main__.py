@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import chess
 from .core import Session, CommandError
-from .backends import MemoryBackend, GazeboPoseBackend, GazeboArmBackend
+from .backends import MemoryBackend, GazeboPoseBackend, GazeboArmBackend, TWO_PAWN_FEN
 
 def main():
     parser=argparse.ArgumentParser(description='개인 체스 로봇 개발 버전')
@@ -11,12 +11,24 @@ def main():
     parser.add_argument('--command',action='append',help='여러 번 지정하면 순서대로 실행')
     parser.add_argument('--log',default='runs/session.jsonl')
     parser.add_argument('--reference-images',action='store_true',help='합성 이미지 비전 회귀 검증 (실카메라 아님)')
+    parser.add_argument('--camera-verify', action='store_true', help='물리 팔 이동 전후 가상 카메라로 폰 위치 확인')
+    parser.add_argument('--two-pawn-test', action='store_true', help='백 e2e3, 흑 d4d3, 백 e3e4 연속 시험')
+    parser.add_argument('--full-board-test', action='store_true', help='20cm 전체 배치 e2e4 물리·카메라 시험')
     args=parser.parse_args()
+    if args.full_board_test and (args.backend!='gazebo-arm' or args.two_pawn_test):
+        parser.error('--full-board-test는 gazebo-arm 전용이며 --two-pawn-test와 함께 쓸 수 없습니다.')
+    if args.two_pawn_test and args.backend!='gazebo-arm':
+        parser.error('--two-pawn-test는 gazebo-arm 물리 검증 전용입니다.')
+    if args.camera_verify and args.backend!='gazebo-arm':
+        parser.error('--camera-verify는 gazebo-arm 전용입니다.')
     if args.backend!='memory' and args.reference_images:
         parser.error('Gazebo 실장면 검증에 합성 이미지를 사용할 수 없습니다.')
-    s=Session()
+    s=Session(TWO_PAWN_FEN) if args.two_pawn_test else Session()
     backends = {'memory': MemoryBackend, 'gazebo-pose': GazeboPoseBackend, 'gazebo-arm': GazeboArmBackend}
-    backend = backends[args.backend](s.board)
+    backend = (GazeboArmBackend(s.board, camera_verify=args.camera_verify, two_pawn_test=args.two_pawn_test,
+                                full_board_test=args.full_board_test)
+               if args.camera_verify or args.two_pawn_test or args.full_board_test
+               else backends[args.backend](s.board))
     log=Path(args.log); log.parent.mkdir(parents=True,exist_ok=True)
     print('실행 모드:',backend.label,flush=True)
     if args.backend=='gazebo-pose':
@@ -29,7 +41,8 @@ def main():
             backend.execute(plan)
             verified=backend.verify(plan)
             if args.backend=='gazebo-arm' and verified:
-                record['verification']='gazebo-placement-after-retreat'
+                record['verification']=('gazebo-placement-and-camera' if args.camera_verify or args.full_board_test
+                                        else 'gazebo-placement-after-retreat')
             if args.reference_images:
                 import cv2
                 from .vision import render_reference,detect_occupancy,expected_occupancy

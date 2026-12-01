@@ -49,11 +49,11 @@ def center_of_pawn(pose):
 def cross(a,b):
     return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
 
-def summarize(msg,pose=None):
+def summarize(msg,pose=None,entity=PAWN):
     center=center_of_pawn(pose);pairs=[]
     for c in msg.contacts:
         names=[c.collision1.name,c.collision2.name]
-        in_first=PAWN+'::' in names[0];in_second=PAWN+'::' in names[1]
+        in_first=entity+'::' in names[0];in_second=entity+'::' in names[1]
         sign=1 if in_first and not in_second else -1 if in_second and not in_first else None
         points=[vector(v) for v in c.positions];normals=[vector(v) for v in c.normals]
         forces=[vector(w.body_1_wrench.force) for w in c.wrenches]
@@ -106,7 +106,7 @@ class ContactRecorder:
         self.stage='preflight';self.latest=None;self.error=None;self.sequence=0;self.last_write=-math.inf
         self.file=open(path,'w',encoding='utf-8')
         try:
-            self.sub=self.sim.node.create_subscription(Contacts,'/chess/grasp_contacts',self.receive,
+            self.sub=self.sim.node.create_subscription(Contacts,tracker.contact_topic,self.receive,
                 QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT))
         except BaseException:
             self.file.close();raise
@@ -116,7 +116,7 @@ class ContactRecorder:
         try:
             pose=self.tracker.pose
             age=(now-self.tracker.pose_received_sim_s if self.tracker.pose_received_sim_s is not None else None)
-            frame=summarize(msg,pose if age is not None and 0<=age<=.1 else None)
+            frame=summarize(msg,pose if age is not None and 0<=age<=.1 else None,self.tracker.entity)
             frame.update(received_sim_s=now,stage=self.stage,pawn_pose=pose,pawn_pose_age_sim_s=age,
                          gripper_rad=[self.sim.positions.get('gripper_joint_1'),self.sim.positions.get('gripper_joint_2')],
                          arm_rad=self.sim.sample.tolist() if self.sim.sample is not None else None)

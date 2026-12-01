@@ -27,29 +27,33 @@ def check_lift(pose,baseline,expected_rise,*,allow_extra_rise=False):
     return {'rise_m':rise,'horizontal_shift_m':side,'pose':pose,'source':'Gazebo model pose; not camera'}
 
 class PawnTracker:
-    def __init__(self,sim,log_path,with_contacts=False,model=None):
+    def __init__(self,sim,log_path,with_contacts=False,model=None,*,entity="white_pawn_e2"):
         from geometry_msgs.msg import PoseStamped
         from rclpy.qos import qos_profile_sensor_data
         self.sim=sim;self.pose=None;self.error=None;self.sequence=0;self.pose_received_sim_s=None
         self.contacts=None
         self.model=model
-        self.sub=sim.node.create_subscription(PoseStamped,'/chess/grasp_pawn_pose',self.receive,qos_profile_sensor_data)
+        self.entity=entity
+        suffix='' if entity=='white_pawn_e2' else '/'+entity
+        pose_topic='/chess/grasp_pawn_pose'+suffix
+        self.contact_topic='/chess/grasp_contacts'+suffix
+        self.sub=sim.node.create_subscription(PoseStamped,pose_topic,self.receive,qos_profile_sensor_data)
         self.log=open(log_path,'a',encoding='utf-8')
         self.bridge=None
         try:
             command=['ros2','run','ros_gz_bridge','parameter_bridge',
-                '/chess/grasp_pawn_pose@geometry_msgs/msg/PoseStamped[gz.msgs.Pose']
+                pose_topic+'@geometry_msgs/msg/PoseStamped[gz.msgs.Pose']
             if with_contacts:
                 from .original_contacts import ContactRecorder
                 self.contacts=ContactRecorder(self,log_path.with_name('original_contacts_'+str(time.time_ns())+'.jsonl'),model)
-                command.append('/chess/grasp_contacts@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts')
+                command.append(self.contact_topic+'@ros_gz_interfaces/msg/Contacts[gz.msgs.Contacts')
             self.bridge=subprocess.Popen(command,stdout=self.log,stderr=subprocess.STDOUT,start_new_session=True)
         except BaseException:
             self.close();raise
     def receive(self,msg):
         # Dedicated publisher emits ONLY the top-level pawn model relative to its world parent.
         # Gazebo may omit the root world's frame string.
-        if msg.header.frame_id not in ('','world','chess_grasp_test'):
+        if msg.header.frame_id not in ('','world','chess_grasp_test','chess_full_board_test'):
             self.error='폰 pose 기준 프레임이 예상과 다릅니다: '+msg.header.frame_id
             return
         try:

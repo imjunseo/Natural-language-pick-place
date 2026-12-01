@@ -27,7 +27,10 @@ def static_status(initial,pose,initial_tcp,tcp,obstacle_top):
             **clearance}
 
 def inspect_current(sim,model,tracker,seconds=5.,obstacle_top=.05):
-    if not math.isfinite(seconds) or not 3<=seconds<=10:raise ValueError('유지 검사는 3~10 시뮬레이션 초입니다.')
+    if not math.isfinite(seconds) or (seconds != 0 and not 3<=seconds<=10):
+        raise ValueError('유지 검사는 3~10 시뮬레이션 초입니다.')
+    minimum_samples = 3 if seconds == 0 else 20
+    minimum_contacts = 3 if seconds == 0 else 10
     if tracker.contacts is None:raise RuntimeError('현재 유지 검사에는 접촉 센서가 필요합니다.')
     tracker.contacts.stage='read_only_hold_inspection'
     initial=tracker.fresh();tcp0=model.forward(sim.sample)[:3,3]
@@ -52,11 +55,11 @@ def inspect_current(sim,model,tracker,seconds=5.,obstacle_top=.05):
             kinds={p['kind'] for p in frame['pairs'] if p['pawn_body'] is not None}
             both+=int('finger1' in kinds and 'finger2' in kinds)
             board+=int('board' in kinds)
-        if now-begin>=seconds and pose_samples>=20:
-            if contact_samples<10:raise RuntimeError('현재 유지 검사: 접촉 샘플 수가 부족합니다.')
+        if now-begin>=seconds and pose_samples>=minimum_samples and (seconds != 0 or contact_samples>=minimum_contacts):
+            if contact_samples<minimum_contacts:raise RuntimeError('현재 유지 검사: 접촉 샘플 수가 부족합니다.')
             if both/contact_samples<.95:raise RuntimeError('현재 유지 검사: 양쪽 접촉 유지 비율이 95% 미만입니다.')
             if board:raise RuntimeError('현재 유지 검사 중 폰-보드 접촉이 보고됐습니다.')
-            return {'status':'read-only-static-hold-verified','hold_sim_s':now-begin,
+            return {'status':'read-only-contact-samples-verified' if seconds == 0 else 'read-only-static-hold-verified','hold_sim_s':now-begin,
                     'pose_samples':pose_samples,'contact_samples':contact_samples,
                     'both_contact_fraction':both/contact_samples,'max_tilt_deg':maximum_tilt,
                     'max_relative_translation_drift_m':maximum_drift,
