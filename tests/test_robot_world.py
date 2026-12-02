@@ -1,3 +1,4 @@
+import math
 import tempfile
 from pathlib import Path
 import unittest
@@ -79,6 +80,41 @@ class RobotWorldTests(unittest.TestCase):
                              ['white_pawn_e2'])
             pawn = world.find("model[@name='white_pawn_e2']")
             self.assertEqual(pawn.findtext('plugin/topic'), '/chess/grasp_pawn_pose')
+            pawns = [m for m in pieces if '_pawn_' in m.get('name')]
+            self.assertEqual(len(pawns), 16)
+            for model in pawns:
+                visual = model.findtext('link/visual/geometry/mesh/uri')
+                collision = model.findtext('link/collision/geometry/mesh/uri')
+                self.assertEqual(visual, collision)
+                self.assertEqual(collision, (Path(tmp)/'compact_piece_meshes/pawn.obj').as_uri())
+                self.assertAlmostEqual(float(model.findtext('link/inertial/pose').split()[2]), .0125)
+            meshes = list((Path(tmp)/'compact_piece_meshes').glob('*.obj'))
+            self.assertEqual(len(meshes), 6)
+            for mesh in meshes:
+                from collections import Counter
+                edges = Counter()
+                lines = mesh.read_text().splitlines()
+                normals = [tuple(map(float, line.split()[1:])) for line in lines if line.startswith('vn ')]
+                self.assertTrue(normals)
+                for normal in normals:
+                    self.assertAlmostEqual(math.hypot(*normal), 1.)
+                for line in lines:
+                    if line.startswith('f '):
+                        vertices = [tuple(map(int, value.split('//'))) for value in line.split()[1:]]
+                        for _, normal_index in vertices:
+                            self.assertLessEqual(1, normal_index)
+                            self.assertLessEqual(normal_index, len(normals))
+                        a, b, c = (vertex for vertex, _ in vertices)
+                        for left, right in ((a, b), (b, c), (c, a)):
+                            edges[tuple(sorted((left, right)))] += 1
+                self.assertTrue(edges)
+                self.assertEqual(set(edges.values()), {2})
+            for square, offset in (('d2', -.003), ('f2', .003)):
+                neighbor = world.find(f"model[@name='white_pawn_{square}']")
+                x = float(neighbor.findtext('pose').split()[0])
+                self.assertAlmostEqual(x, compact_square(square)[0] + offset)
+            king = world.find("model[@name='white_king_e1']")
+            self.assertTrue(king.findtext('link/collision/geometry/mesh/uri').endswith('/king.obj'))
 
     def test_reject_nonlocal_resource(self):
         with tempfile.TemporaryDirectory() as tmp:

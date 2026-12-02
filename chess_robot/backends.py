@@ -56,6 +56,7 @@ class GazeboPoseBackend:
         return False
 
 TWO_PAWN_FEN = '7k/8/8/8/3p4/8/4P3/K7 w - - 0 1'
+PAWN_CAPTURE_FEN = 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2'
 TWO_PAWN_SEQUENCE = ('e2e3', 'd4d3', 'e3e4')
 
 class GazeboArmBackend:
@@ -63,13 +64,17 @@ class GazeboArmBackend:
 
     label = 'gazebo-arm-e2-e4'
 
-    def __init__(self, board, *, camera_verify=False,two_pawn_test=False,full_board_test=False):
-        if board.fen() != (TWO_PAWN_FEN if two_pawn_test else chess.STARTING_FEN):
+    def __init__(self, board, *, camera_verify=False,two_pawn_test=False,full_board_test=False,pawn_capture_test=False):
+        if pawn_capture_test and not full_board_test:
+            raise ValueError('폰 포획 시험은 전체 보드 전용입니다.')
+        initial_fen = PAWN_CAPTURE_FEN if pawn_capture_test else TWO_PAWN_FEN if two_pawn_test else chess.STARTING_FEN
+        if board.fen() != initial_fen:
             raise ValueError('물리 팔 시험은 초기 보드 상태만 지원합니다.')
         self.verified_plan = None
         self.camera_verify = camera_verify or full_board_test
         self.full_board_test = full_board_test
         self.two_pawn_test = two_pawn_test
+        self.pawn_capture_test = pawn_capture_test
         if full_board_test:
             self.label = 'gazebo-arm-full-board'
         elif two_pawn_test:
@@ -82,6 +87,9 @@ class GazeboArmBackend:
         if self.full_board_test:
             moves = {'e2e4': moves['e2e4']}
         expected = chess.Board()
+        if self.pawn_capture_test:
+            moves = {'e4d5': ('white_pawn_e4', 'e4', 'd5')}
+            expected = chess.Board(PAWN_CAPTURE_FEN)
         if self.two_pawn_test:
             moves = {'e2e3': moves['e2e3'], 'd4d3': ('black_pawn_d4', 'd4', 'd3'),
                      'e3e4': ('white_pawn_e2', 'e3', 'e4')}
@@ -96,8 +104,10 @@ class GazeboArmBackend:
         entity, source, destination = move
         before = chess.Board(plan['before_fen'])
         expected_fen = expected.fen()
-        if (before.fen() != expected_fen or
-                plan['transfers'] != [{'entity': entity, 'from': source, 'to': destination}]):
+        transfers = [{'entity': entity, 'from': source, 'to': destination}]
+        if self.pawn_capture_test:
+            transfers.insert(0, {'entity': 'black_pawn_d5', 'from': 'd5', 'to': 'capture_bin'})
+        if before.fen() != expected_fen or plan['transfers'] != transfers:
             raise CommandError('이 물리 시험 장면의 이동 순서와 배치가 일치하지 않습니다.')
         # The script returns zero only after the placement and post-retreat checks pass.
         command = ['bash', str(ROOT / 'sim/move_e2_e4.sh'), destination]
@@ -113,6 +123,10 @@ class GazeboArmBackend:
                 raise RuntimeError('전체 배치 카메라 촬영 자세로 이동하지 못했습니다.')
             before_scores = compact_board_scores()
             verify_compact_move_camera(before_scores, source, destination)
+            if self.pawn_capture_test:
+                if before_scores[destination]['black_fraction'] <= .18:
+                    raise RuntimeError('카메라에서 d5의 포획 대상 흑 폰을 확인하지 못했습니다.')
+                command.append('--pawn-capture-test')
             command.extend(['--full-board-test', '--camera-clear'])
         elif self.camera_verify:
             from .camera_vision import verify_dark_pawn_transfer, verify_test_pawn_camera

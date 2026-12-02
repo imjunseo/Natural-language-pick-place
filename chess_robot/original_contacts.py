@@ -44,7 +44,7 @@ def center_of_pawn(pose):
     if norm<1e-9:return None
     x,y,z,w=[v/norm for v in q]
     axis=[2*(x*z+w*y),2*(y*z-w*x),1-2*(x*x+y*y)]
-    return [p[i]+.0125*axis[i] for i in range(3)]
+    return [p[i]+pose.get('pawn_height_m', .025)*.5*axis[i] for i in range(3)]
 
 def cross(a,b):
     return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
@@ -67,7 +67,7 @@ def summarize(msg,pose=None,entity=PAWN):
                 values=[cross([p[i]-center[i] for i in range(3)],f) for p,f in zip(points,on_pawn)]
                 moment=[sum(v[i] for v in values) for i in range(3)]
         joined=' '.join(names)
-        kind='finger1' if '::link6::' in joined else 'finger2' if '::link7::' in joined else 'board' if 'chessboard::' in joined else 'other'
+        kind='finger1' if '::link6::' in joined else 'finger2' if '::link7::' in joined else 'board' if any(name in joined for name in ('chessboard::', 'capture_tray::')) else 'other'
         depths=[float(d) for d in c.depths if math.isfinite(d)]
         pairs.append({'kind':kind,'collision_names':names,'collision_ids':[int(c.collision1.id),int(c.collision2.id)],
             'pawn_body':1 if sign==1 else 2 if sign==-1 else None,

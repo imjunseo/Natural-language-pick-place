@@ -52,14 +52,16 @@ def verify_placement(sim, tracker, board_z, seconds, square, *, full_board=False
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--full-board-test', action='store_true')
-    parser.add_argument('--to-square', choices=('e3', 'e4', 'd3'), default='e4')
-    parser.add_argument('--entity', choices=('white_pawn_e2', 'black_pawn_d4'), default='white_pawn_e2')
+    parser.add_argument('--to-square', choices=('e3', 'e4', 'd3', 'd5', 'capture_bin'), default='e4')
+    parser.add_argument('--entity', choices=('white_pawn_e2', 'black_pawn_d4', 'white_pawn_e4', 'black_pawn_d5'), default='white_pawn_e2')
     parser.add_argument('--quick-checks', action='store_true', help='하강 전 고정 유지 대기를 생략')
     parser.add_argument('--camera-clear', action='store_true', help='팔을 촬영 칸 옆으로 이동')
     args = parser.parse_args()
     from .prepare_robot_world import COMPACT_BOUNDS, COMPACT_CAMERA_PARK
     bounds = COMPACT_BOUNDS if args.full_board_test else None
     square = args.to_square
+    if square in ('d5', 'capture_bin') and not args.full_board_test:
+        parser.error("d5 및 포획 트레이는 전체 배치 전용입니다.")
     sim = tracker = None
     result = {'square': square, 'stage': 'preflight', 'descent': []}
     try:
@@ -67,7 +69,7 @@ def main():
         model = ArmModel((ROOT / 'runs/omx_f.urdf').read_text())
         sim = Simulator(model)
         result['original_mesh'] = original_mesh_info(sim.robot_description)
-        tracker = PawnTracker(sim, ROOT / 'runs/place_current_bridge.log', with_contacts=True, model=model, entity=args.entity)
+        tracker = PawnTracker(sim, ROOT / 'runs/place_current_bridge.log', with_contacts=True, model=model, entity=args.entity,full_board=args.full_board_test)
         tracker.contacts.fresh()
         destination_square_status(tracker.fresh(), square, full_board=args.full_board_test)
         obstacle_top = tallest_piece_top(ROOT / 'sim/models')
@@ -107,15 +109,20 @@ def main():
 
         result['stage'] = tracker.contacts.stage = 'place_retreat'
         print(f'팔 수직 상승 후 {square} 상태 확인', flush=True)
-        retreat = straight_line_plan(model, start, sim.sample.copy(), tool_yaw, speed=.012 if args.quick_checks else .009, board_bounds=bounds)
+        retreat_options = {'speed': .012 if args.quick_checks else .009}
+        if args.full_board_test and args.quick_checks:
+            retreat_options.update(speed=.075, min_seconds=1.2, max_joint_speed=.85)
+        retreat = straight_line_plan(model, start, sim.sample.copy(), tool_yaw,
+                                     board_bounds=bounds, **retreat_options)
         result['retreat'] = sim.execute(retreat, model)
         if args.camera_clear:
             result['stage'] = tracker.contacts.stage = 'place_camera_clear'
             print('가상 카메라 시야 밖으로 빈 팔 이동', flush=True)
             park = np.array(COMPACT_CAMERA_PARK if args.full_board_test else [.105, .10, .13])
-            park_plan = make_plan(model, park, sim.sample.copy(), min_seconds=2., max_joint_speed=.6, board_bounds=bounds)
+            park_plan = make_plan(model, park, sim.sample.copy(), min_seconds=.9 if args.full_board_test else 2.,
+                                  max_joint_speed=1.55 if args.full_board_test else .6, board_bounds=bounds)
             result['camera_clear'] = sim.execute(park_plan, model)
-        result['final'] = verify_placement(sim, tracker, board_z, 3., square, full_board=args.full_board_test)
+        result['final'] = verify_placement(sim, tracker, board_z, 0. if args.quick_checks else 3., square, full_board=args.full_board_test)
         result['status'] = 'placement-verified'
         print(f'{square} 내려놓기·유지 확인 완료', flush=True)
         return 0

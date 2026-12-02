@@ -19,6 +19,7 @@ CHESS_EFFORT_LIMIT=''
 while [[ "$#" -gt 0 ]]; do
     CHESS_OPTION="$1"
     case "$CHESS_OPTION" in
+        --pawn-capture-test) CHESS_FULL_BOARD=true; CHESS_CONTACT_DIAGNOSTICS=true; CHESS_PREP_ARGS+=(--full-board-test --pawn-capture-test) ;;
         --full-board-test) CHESS_FULL_BOARD=true; CHESS_PREP_ARGS+=(--full-board-test) ;;
         --two-pawn-test) CHESS_GRASP_TEST=true; CHESS_PREP_ARGS+=(--two-pawn-test) ;;
         --no-camera) CHESS_CAMERA=false; CHESS_PREP_ARGS+=(--no-camera) ;;
@@ -27,7 +28,7 @@ while [[ "$#" -gt 0 ]]; do
         --gripper-effort-limit)
             if [[ "$#" -lt 2 ]]; then echo '--gripper-effort-limit 값이 필요합니다.' >&2; exit 1; fi
             CHESS_EFFORT_LIMIT="$2"; shift ;;
-        *) echo '사용법: bash sim/start_robot.sh [--no-camera] [--full-board-test] [--two-pawn-test] [--grasp-test [--contact-diagnostics] [--gripper-effort-limit 0.06]]' >&2; exit 1 ;;
+        *) echo '사용법: bash sim/start_robot.sh [--no-camera] [--full-board-test | --pawn-capture-test] [--two-pawn-test] [--grasp-test [--contact-diagnostics] [--gripper-effort-limit 0.06]]' >&2; exit 1 ;;
     esac
     shift
 done

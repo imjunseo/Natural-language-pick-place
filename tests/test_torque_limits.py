@@ -53,3 +53,33 @@ class TorqueLimitTests(unittest.TestCase):
         self.assertFalse(f['criteria']['tcp_error_ok'])
         self.assertAlmostEqual(f['tcp_error_m'],.002)
         self.assertIn('tcp_error_m',str(ArmExecutionError(f)))
+
+    def test_hover_wrist_tolerance_preserves_other_joint_and_tcp_limits(self):
+        model = ArmModel(fixture())
+        goal = model.solve_vertical([.1025, -.0175, .05])
+        observed = goal.copy()
+        observed[-1] += .009082
+        target = model.forward(observed)[:3, 3]
+        strict = execution_feedback(model, observed, goal, target, 2., 2., 10.)
+        hover = execution_feedback(model, observed, goal, target, 2., 2., 10.,
+                                   wrist_tolerance_rad=.01)
+        self.assertFalse(strict['criteria']['joint_error_ok'])
+        self.assertTrue(all(hover['criteria'].values()))
+        observed[0] += .006
+        hover = execution_feedback(model, observed, goal, target + [.002, 0., 0.],
+                                   2., 2., 10., wrist_tolerance_rad=.01)
+        self.assertFalse(hover['criteria']['joint_error_ok'])
+        self.assertFalse(hover['criteria']['tcp_error_ok'])
+
+    def test_compact_hover_accepts_logged_tracking_error(self):
+        model = ArmModel(fixture())
+        goal = model.solve_vertical([.1375, -.0625, .12], tool_yaw=math.pi / 2)
+        observed = goal + [.00842, .00263, -.00343, .00080, .01940]
+        target = model.forward(observed)[:3, 3] + [.00137, 0., 0.]
+        strict = execution_feedback(model, observed, goal, target, 4., 3.8, 25.)
+        self.assertFalse(strict['criteria']['joint_error_ok'])
+        self.assertFalse(strict['criteria']['tcp_error_ok'])
+        hover = execution_feedback(model, observed, goal, target, 4., 3.8, 25.,
+                                   wrist_tolerance_rad=.025, joint_tolerance_rad=.012,
+                                   tcp_tolerance_m=.002)
+        self.assertTrue(all(hover['criteria'].values()))

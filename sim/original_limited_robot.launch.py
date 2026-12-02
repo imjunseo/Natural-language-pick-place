@@ -16,7 +16,7 @@ def setup(context):
     from launch.substitutions import LaunchConfiguration
     from launch_ros.actions import Node
     from launch_ros.parameter_descriptions import ParameterValue
-    from chess_robot.torque_limits import bounded_original_urdf,verify_sdf_limits
+    from chess_robot.torque_limits import bounded_original_urdf,verify_sdf_limits,with_compact_start_pose
     world=Path(LaunchConfiguration('world').perform(context)).resolve()
     world_element = ET.parse(world).getroot().find('world') if world.is_file() else None
     world_name = world_element.get('name') if world_element is not None else None
@@ -30,6 +30,8 @@ def setup(context):
     raw=xacro.process_file(str(desc/'urdf/omx_f/omx_f.urdf.xacro'),
         mappings={'model':'omx_f','use_sim':'true','config_type':'omx_f_follower_ai'}).toxml()
     xml=bounded_original_urdf(raw,effort)
+    if world_name == 'chess_full_board_test':
+        xml = with_compact_start_pose(xml)
     output=ROOT/'runs/original_limited_robot.urdf'
     output.parent.mkdir(parents=True,exist_ok=True);output.write_text(xml)
     converted=subprocess.run(['gz','sdf','-p',str(output)],capture_output=True,text=True,timeout=15)

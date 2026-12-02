@@ -38,12 +38,15 @@ class ObjectFeedbackTests(unittest.TestCase):
         with self.assertRaises(ValueError):pose_values(msg)
     def test_world_parent_only(self):
         tracker=PawnTracker.__new__(PawnTracker);tracker.error=None;tracker.sequence=0;tracker.pose=None
+        tracker.pawn_geometry={'pawn_height_m': .030, 'pawn_radius_m': .008}
         tracker.sim=N(node=N(get_clock=lambda:N(now=lambda:N(nanoseconds=2000000000))))
-        for frame in ['chess_grasp_test','world','']:
+        for frame in ['chess_grasp_test','world','chess_full_board_test','']:
             tracker.receive(packet(frame=frame))
-        self.assertEqual(tracker.sequence,3)
+        self.assertEqual(tracker.sequence,4)
         self.assertEqual(tracker.pose_received_sim_s,2.)
+        self.assertEqual(tracker.pose['pawn_height_m'], .030)
+        self.assertEqual(tracker.pose['pawn_radius_m'], .008)
         tracker.receive(packet(frame='link5'))
-        self.assertIn('프레임',tracker.error);self.assertEqual(tracker.sequence,3)
+        self.assertIn('프레임',tracker.error);self.assertEqual(tracker.sequence,4)
 
 if __name__=='__main__':unittest.main()

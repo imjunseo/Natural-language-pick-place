@@ -20,7 +20,9 @@ def tallest_piece_top(models_dir,board_z=.005):
     if not tops:raise ValueError('기물 모델이 없습니다.')
     return max(tops)
 
-def pawn_lowest_z(pose,height=.025,radius=.01155):
+def pawn_lowest_z(pose,height=None,radius=None):
+    height = pose.get('pawn_height_m', .025) if height is None else height
+    radius = pose.get('pawn_radius_m', .01155) if radius is None else radius
     values=[*pose['xyz_m'],*pose['quaternion_xyzw']]
     if len(values)!=7 or not all(math.isfinite(v) for v in values):raise ValueError('유효하지 않은 폰 pose')
     x,y,z,w=values[3:];norm=math.sqrt(x*x+y*y+z*z+w*w)

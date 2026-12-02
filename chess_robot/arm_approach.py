@@ -18,19 +18,28 @@ class ArmExecutionError(TimeoutError):
         self.feedback=feedback
         super().__init__('목표 관절/팔 끝 위치 확인 시간 초과 / '+json.dumps(feedback,ensure_ascii=False))
 
-def execution_feedback(model,observed,goal,target,elapsed,planned,wall):
+JOINT_TOLERANCE_RAD = .005
+TCP_TOLERANCE_M = .0007
+
+def execution_feedback(model,observed,goal,target,elapsed,planned,wall,*,
+                       wrist_tolerance_rad=JOINT_TOLERANCE_RAD,
+                       joint_tolerance_rad=JOINT_TOLERANCE_RAD, tcp_tolerance_m=TCP_TOLERANCE_M):
     observed=np.asarray(observed,dtype=float);goal=np.asarray(goal,dtype=float)
     target=np.asarray(target,dtype=float);tcp=model.forward(observed)
-    joint_error=float(np.max(np.abs(observed-goal)))
+    joint_errors=np.abs(observed-goal)
     tcp_error=float(np.linalg.norm(tcp[:3,3]-target))
     direction_error=float(np.linalg.norm(tcp[:3,0]-[0,0,-1]))
     return {'observed_angles_rad':observed.tolist(),'target_angles_rad':goal.tolist(),
             'observed_tcp_xyz_m':tcp[:3,3].tolist(),'target_tcp_xyz_m':target.tolist(),
-            'max_joint_error_rad':joint_error,'tcp_error_m':tcp_error,
+            'max_joint_error_rad':float(np.max(joint_errors)),'tcp_error_m':tcp_error,
+            'joint_errors_rad':dict(zip(NAMES,joint_errors.tolist())),
+            'wrist_tolerance_rad':wrist_tolerance_rad,
+            'joint_tolerance_rad':joint_tolerance_rad,'tcp_tolerance_m':tcp_tolerance_m,
             'tool_direction_error':direction_error,'elapsed_sim_s':elapsed,
             'planned_sim_s':planned,'elapsed_wall_s':wall,
-            'criteria':{'planned_time_complete':elapsed>=planned,'joint_error_ok':joint_error<.005,
-                        'tcp_error_ok':tcp_error<.0007,'tool_direction_ok':direction_error<.015}}
+            'criteria':{'planned_time_complete':elapsed>=planned,'joint_error_ok':bool(np.max(joint_errors[:-1])<joint_tolerance_rad
+                                              and joint_errors[-1]<wrist_tolerance_rad),
+                        'tcp_error_ok':tcp_error<tcp_tolerance_m,'tool_direction_ok':direction_error<.015}}
 
 def make_plan(model,target,start,terminal_zone=None,*,tool_yaw=None,min_seconds=8.,max_joint_speed=.25,board_bounds=None):
     start=np.asarray(start,dtype=float)
@@ -47,10 +56,10 @@ def make_plan(model,target,start,terminal_zone=None,*,tool_yaw=None,min_seconds=
             'tool_frame':'end_effector_link','tool_direction':'local +X points world -Z',
             'scope':'hover only; no mesh/self collision check; no grasp'}
 
-def straight_line_plan(model, target, start, tool_yaw, *, speed, board_bounds=None, min_seconds=8.):
+def straight_line_plan(model, target, start, tool_yaw, *, speed, board_bounds=None, min_seconds=8., max_joint_speed=.25):
     """Sample a straight TCP path with a smooth start and stop."""
     plan = make_plan(model, target, start, terminal_zone=target, tool_yaw=tool_yaw, board_bounds=board_bounds,
-                     min_seconds=min_seconds)
+                     min_seconds=min_seconds, max_joint_speed=max_joint_speed)
     start_tcp = model.forward(start)[:3, 3]
     delta = np.asarray(target) - start_tcp
     distance = float(np.linalg.norm(delta))
@@ -148,34 +157,74 @@ class Simulator:
             point.time_from_start.sec=int(seconds);point.time_from_start.nanosec=int((seconds-int(seconds))*1e9)
             msg.points.append(point)
         return msg
-    def execute(self,plan,model,*,monitor=None):
+    def execute(self,plan,model,*,monitor=None,wrist_tolerance_rad=JOINT_TOLERANCE_RAD,
+                joint_tolerance_rad=JOINT_TOLERANCE_RAD,tcp_tolerance_m=TCP_TOLERANCE_M,
+                correction_board_bounds=None, track_sim_progress=False):
         goal=np.array(plan['target_rad']);target=np.array(plan['target_xyz_m'])
         sim_start=self.node.get_clock().now().nanoseconds/1e9
         self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample,waypoints=plan.get('waypoints')))
         wall_start=time.monotonic()
         deadline=wall_start+plan['duration_sim_s']*8+40
-        sim_deadline=plan['duration_sim_s']+10
+        planned=plan['duration_sim_s']
+        grasp_correction = correction_board_bounds is not None and plan.get('stage') == 'grasp_height'
+        correction_joint_limit, correction_tcp_limit = (.035, .0045) if grasp_correction else (.20, .012)
+        correction_low_margin = .0005 if grasp_correction else .005
+        sim_deadline=planned+(3. if grasp_correction else 10.)
+        correction_count=0
+        max_corrections = 1 if grasp_correction else 2
+        previous_correction_error = math.inf
         stable=0;last=self.sequence
+        last_progress_wall=wall_start
+        last_progress_sim=0.
         try:
-            while time.monotonic()<deadline:
+            while time.monotonic() < (last_progress_wall + 15. if track_sim_progress else deadline):
                 self.ros.spin_once(self.node,timeout_sec=.1)
                 if monitor is not None:monitor()
                 if self.sequence==last:continue
                 last=self.sequence
-                tcp=model.forward(self.sample)
                 elapsed=self.node.get_clock().now().nanoseconds/1e9-sim_start
-                good=(elapsed>=plan['duration_sim_s'] and np.max(np.abs(self.sample-goal))<.005
-                      and np.linalg.norm(tcp[:3,3]-target)<.0007
-                      and np.linalg.norm(tcp[:3,0]-[0,0,-1])<.015)
+                if elapsed > last_progress_sim:
+                    last_progress_wall=time.monotonic()
+                    last_progress_sim=elapsed
+                feedback=execution_feedback(model,self.sample,goal,target,elapsed,
+                    planned,time.monotonic()-wall_start,
+                    wrist_tolerance_rad=wrist_tolerance_rad,
+                    joint_tolerance_rad=joint_tolerance_rad,tcp_tolerance_m=tcp_tolerance_m)
                 if elapsed > sim_deadline:
                     break
-                stable=stable+1 if good else 0
+                stable=stable+1 if all(feedback['criteria'].values()) else 0
                 if stable>=3:
-                    return {'observed_angles_rad':self.sample.tolist(),'observed_tcp_xyz_m':tcp[:3,3].tolist(),
-                            'observed_tcp_error_m':float(np.linalg.norm(tcp[:3,3]-target))}
+                    return {'observed_angles_rad':feedback['observed_angles_rad'],
+                            'observed_tcp_xyz_m':feedback['observed_tcp_xyz_m'],
+                            'observed_tcp_error_m':feedback['tcp_error_m'],
+                            'correction_sent':correction_count > 0, 'correction_count':correction_count}
+                if (correction_board_bounds is not None and correction_count < max_corrections
+                        and elapsed >= planned+.5 and not all(feedback['criteria'].values())
+                        and feedback['max_joint_error_rad'] <= correction_joint_limit
+                        and feedback['tcp_error_m'] <= correction_tcp_limit
+                        and feedback['tcp_error_m'] < .75 * previous_correction_error
+                        and feedback['observed_tcp_xyz_m'][2] >= target[2] - correction_low_margin
+                        and (not grasp_correction
+                             or np.linalg.norm(np.asarray(feedback['observed_tcp_xyz_m'][:2]) - target[:2]) <= .00125)):
+                    model.preview_path(self.sample,goal,terminal_zone=target,
+                                       board_bounds=correction_board_bounds)
+                    correction_seconds = .8 if grasp_correction else 1.2
+                    self.pub.publish(self.message(goal,correction_seconds,self.sample))
+                    planned=elapsed+correction_seconds
+                    sim_deadline=planned+2.
+                    correction_count+=1
+                    previous_correction_error=feedback['tcp_error_m']
+                    print(f"{plan.get('stage', '목표')} 자세 보정",flush=True)
             elapsed=self.node.get_clock().now().nanoseconds/1e9-sim_start
-            raise ArmExecutionError(execution_feedback(model,self.sample,goal,target,
-                elapsed,plan['duration_sim_s'],time.monotonic()-wall_start))
+            feedback=execution_feedback(model,self.sample,goal,target,
+                elapsed,planned,time.monotonic()-wall_start,
+                wrist_tolerance_rad=wrist_tolerance_rad,
+                joint_tolerance_rad=joint_tolerance_rad,tcp_tolerance_m=tcp_tolerance_m)
+            feedback['correction_sent']=correction_count > 0
+            feedback['correction_count']=correction_count
+            if track_sim_progress and elapsed <= sim_deadline:
+                feedback['timeout_reason']='simulation_clock_or_joint_feedback_stalled'
+            raise ArmExecutionError(feedback)
         except BaseException:
             # Best-effort hold at latest measured pose; scene must be inspected after failure.
             if self.sample is not None:self.pub.publish(self.message(self.sample,1.0))
@@ -208,7 +257,7 @@ def main():
             plan_options.update(tool_yaw=math.pi / 2, board_bounds=COMPACT_BOUNDS)
             if args.camera_park:
                 target = np.array(COMPACT_CAMERA_PARK)
-                plan_options.update(tool_yaw=None, min_seconds=2., max_joint_speed=.6)
+                plan_options.update(tool_yaw=None, min_seconds=.9, max_joint_speed=1.55)
             if args.execute:
                 topics = subprocess.run(['gz', 'topic', '-l'], check=True, capture_output=True,
                                         text=True, timeout=8).stdout

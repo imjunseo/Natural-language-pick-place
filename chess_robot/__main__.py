@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import chess
 from .core import Session, CommandError
-from .backends import MemoryBackend, GazeboPoseBackend, GazeboArmBackend, TWO_PAWN_FEN
+from .backends import MemoryBackend, GazeboPoseBackend, GazeboArmBackend, TWO_PAWN_FEN, PAWN_CAPTURE_FEN
 
 def main():
     parser=argparse.ArgumentParser(description='개인 체스 로봇 개발 버전')
@@ -14,7 +14,9 @@ def main():
     parser.add_argument('--camera-verify', action='store_true', help='물리 팔 이동 전후 가상 카메라로 폰 위치 확인')
     parser.add_argument('--two-pawn-test', action='store_true', help='백 e2e3, 흑 d4d3, 백 e3e4 연속 시험')
     parser.add_argument('--full-board-test', action='store_true', help='20cm 전체 배치 e2e4 물리·카메라 시험')
+    parser.add_argument('--pawn-capture-test', action='store_true', help='전체 배치에서 e4 백 폰이 d5 흑 폰 포획')
     args=parser.parse_args()
+    args.full_board_test = args.full_board_test or args.pawn_capture_test
     if args.full_board_test and (args.backend!='gazebo-arm' or args.two_pawn_test):
         parser.error('--full-board-test는 gazebo-arm 전용이며 --two-pawn-test와 함께 쓸 수 없습니다.')
     if args.two_pawn_test and args.backend!='gazebo-arm':
@@ -23,10 +25,10 @@ def main():
         parser.error('--camera-verify는 gazebo-arm 전용입니다.')
     if args.backend!='memory' and args.reference_images:
         parser.error('Gazebo 실장면 검증에 합성 이미지를 사용할 수 없습니다.')
-    s=Session(TWO_PAWN_FEN) if args.two_pawn_test else Session()
+    s=Session(PAWN_CAPTURE_FEN) if args.pawn_capture_test else Session(TWO_PAWN_FEN) if args.two_pawn_test else Session()
     backends = {'memory': MemoryBackend, 'gazebo-pose': GazeboPoseBackend, 'gazebo-arm': GazeboArmBackend}
     backend = (GazeboArmBackend(s.board, camera_verify=args.camera_verify, two_pawn_test=args.two_pawn_test,
-                                full_board_test=args.full_board_test)
+                                full_board_test=args.full_board_test, pawn_capture_test=args.pawn_capture_test)
                if args.camera_verify or args.two_pawn_test or args.full_board_test
                else backends[args.backend](s.board))
     log=Path(args.log); log.parent.mkdir(parents=True,exist_ok=True)

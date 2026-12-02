@@ -9,11 +9,14 @@ from pathlib import Path
 import numpy as np
 from .arm_kinematics import ArmModel
 from .arm_approach import Simulator,make_plan,ROOT,ArmExecutionError,straight_line_plan
-from .object_feedback import PawnTracker
+from .object_feedback import PawnTracker, check_lift
 
 OPEN=.25
-COMPACT_OPEN=.17
-COMPACT_GRASP_Z=.033
+COMPACT_OPEN=.16
+# The original fingers contact above the TCP. At 22 mm TCP their inner
+# faces first meet the underside of the pawn head, below the 26 mm rim.
+COMPACT_GRASP_Z=.022
+COMPACT_CLOSE=.065
 CLOSE=.10
 GRASP_Z=.015
 
@@ -55,18 +58,63 @@ class GripSettler:
             raise GripFeedbackError('그리퍼가 12초 안에 안정되지 않았습니다',self.last)
         return None
 
-def grip(sim,angle,require_target,*,quick=False,contacts=None):
+def pawn_side_contact_fingers(pairs, *, max_contact_z=None, grip_under_head=False, pawn_airborne=False):
+    """Recognize fingers whose contact normals are predominantly horizontal."""
+    counts = {'finger1': [0, 0], 'finger2': [0, 0]}
+    side_load = dict.fromkeys(counts, 0.)
+    total_load = dict.fromkeys(counts, 0.)
+    for pair in pairs:
+        if pair['kind'] not in counts or pair['pawn_body'] is None:
+            continue
+        count = counts[pair['kind']]
+        positions = pair.get('positions_world_m', ())
+        forces = pair.get('body1_forces_N', ())
+        for index, normal in enumerate(pair['normals_world']):
+            if pawn_airborne and index < len(forces) and forces[index] is not None:
+                lateral_load = math.hypot(*forces[index][:2])
+                total_load[pair['kind']] += lateral_load
+            else:
+                lateral_load = 0.
+            if normal is None:
+                continue
+            length = math.hypot(*normal)
+            if length > 0 and math.isfinite(length):
+                deep_enough = (max_contact_z is None or
+                               (index < len(positions) and positions[index] is not None
+                                and positions[index][2] <= max_contact_z))
+                normal_z = normal[2] / length
+                if pair['pawn_body'] == 2:
+                    normal_z = -normal_z
+                side_contact = (-.05 <= normal_z <= .55 if grip_under_head
+                                else abs(normal_z) <= .45)
+                if side_contact and deep_enough:
+                    count[0] += 1
+                    side_load[pair['kind']] += lateral_load
+                count[1] += 1
+    return {finger for finger, (side, total) in counts.items() if side * 2 > total or (grip_under_head and side_load[finger] >= .1
+                                    and side_load[finger] * 2 > total_load[finger])}
+
+
+def grip(sim,angle,require_target,*,quick=False,contacts=None,require_side_contacts=False,fast_pick=False):
+    if require_side_contacts and (contacts is None or require_target):
+        raise ValueError('옆면 파지 확인에는 닫기 동작과 접촉 센서가 필요합니다.')
     from trajectory_msgs.msg import JointTrajectory,JointTrajectoryPoint
     msg=JointTrajectory();msg.joint_names=['gripper_joint_1']
     pt=JointTrajectoryPoint();pt.positions=[angle];pt.velocities=[0.0]
-    if quick:
+    if fast_pick:
+        # Close more gradually than open to limit the initial contact impulse.
+        pt.time_from_start.nanosec = 200_000_000 if require_target else 400_000_000
+        settle_seconds = .30 if require_target else .55
+    elif quick:
         pt.time_from_start.nanosec = 850_000_000
+        settle_seconds = 1.
     else:
         pt.time_from_start.sec = 2
+        settle_seconds = 4.
     msg.points=[pt]
     begin=sim.node.get_clock().now().nanoseconds/1e9
     sim.pub.publish(msg)
-    settler=GripSettler(angle,require_target,minimum_seconds=1. if quick else 4.)
+    settler=GripSettler(angle,require_target,minimum_seconds=settle_seconds)
     deadline=time.monotonic()+65
     while time.monotonic()<deadline:
         sim.ros.spin_once(sim.node,timeout_sec=.1)
@@ -76,7 +124,7 @@ def grip(sim,angle,require_target,*,quick=False,contacts=None):
                 sim.velocities.get('gripper_joint_1',float('nan')),
                 sim.velocities.get('gripper_joint_2',float('nan'))]
         contact_ready = True
-        if quick and contacts is not None and not require_target:
+        if (quick or require_side_contacts) and contacts is not None and not require_target:
             frame = contacts.latest
             now = sim.node.get_clock().now().nanoseconds / 1e9
             if contacts.error:
@@ -87,20 +135,48 @@ def grip(sim,angle,require_target,*,quick=False,contacts=None):
                 if pair['kind'] == 'other':
                     raise GripFeedbackError('파지 중 대상 폰이 주변 물체에 접촉: '
                                             + ', '.join(pair['collision_names']), settler.last)
-            kinds = {pair['kind'] for pair in pairs}
+            if require_side_contacts:
+                check_compact_grip_contacts(pairs)
+            if require_side_contacts:
+                pose = frame.get('pawn_pose') if frame is not None else None
+                age = frame.get('pawn_pose_age_sim_s') if frame is not None else None
+                pawn_airborne = (pose is not None and pose['xyz_m'][2] > .006
+                                 and all(pair['kind'] != 'board' for pair in pairs))
+                kinds = (pawn_side_contact_fingers(pairs, max_contact_z=pose['xyz_m'][2] + pose.get('pawn_height_m', .025) - .002,
+                                                 grip_under_head=True, pawn_airborne=pawn_airborne)
+                         if pose is not None and age is not None and 0 <= age <= .15 else set())
+            else:
+                kinds = {pair['kind'] for pair in pairs}
             contact_ready = {'finger1', 'finger2'} <= kinds
         result=settler.update(sim.sequence,elapsed,*values,contact_ready=contact_ready)
-        if result is not None:return result
+        if require_side_contacts:
+            settler.last['side_contact_fingers'] = sorted(kinds)
+        if result is not None:
+            if require_side_contacts:
+                result['contact_verified'] = True
+            return result
     raise GripFeedbackError('그리퍼 대기 시간 초과. 시뮬레이션/관절 상태 확인 필요',settler.last)
 
-def probe_targets(stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False,*,source="e2",full_board=False):
+def check_compact_grip_contacts(pairs):
+    for pair in pairs:
+        if pair['pawn_body'] is None:
+            continue
+        if pair['kind'] == 'other':
+            raise RuntimeError('닫기 중 폰과 주변 기물 접촉: ' + ', '.join(pair['collision_names']))
+        force = pair['force_on_pawn_N']
+        if (pair['kind'] in ('finger1', 'finger2') and force is not None and abs(force[2]) > 1.
+                and any(n is not None and abs(n[2]) >= .75 for n in pair['normals_world'])):
+            raise RuntimeError('닫기 중 손가락이 폰 윗면을 누르고 있습니다.')
+
+
+def probe_targets(stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False,*,source="e2",full_board=False,continuous=False):
     if not math.isfinite(grasp_height) or not .0125<=grasp_height<=(COMPACT_GRASP_Z if full_board else .0225):
         raise ValueError('TCP 파지 높이는 0.0125~0.0225m 범위입니다.')
     data=json.loads((ROOT/'sim/square_centers.json').read_text())['squares'][source]
     if not math.isfinite(stop_height) or not .05<=stop_height<=.12:
         raise ValueError('상승 종료 높이는 0.05~0.12m 범위입니다.')
-    stages=[('hover',.12),('descend_80mm',.08),('descend_50mm',.05),('grasp_height',grasp_height),
-            ('test_lift_5mm',grasp_height+.005)]
+    stages=[('hover',.12),('descend_80mm',.08),('descend_50mm',.05),('grasp_height',grasp_height)]
+    stages.append(('test_lift_5mm',grasp_height+.005))
     stages.extend((name,z) for name,z in [('lift_50mm',.05),('lift_80mm',.08),('lift_120mm',.12)] if z<=stop_height)
     # Preserve the gripper setup: only split the final vertical motion and
     # reuse the existing hold guard at the added stop.
@@ -110,20 +186,30 @@ def probe_targets(stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False,*,s
         stages.append(('lift_clearance',stop_height))
     from .prepare_robot_world import compact_square
     xy = compact_square(source) if full_board else (data['x'], data['y'])
+    if continuous:
+        stages = [('hover', .12), ('grasp_height', grasp_height), ('lift_clearance', stop_height)]
     return [(name,np.array([*xy,z])) for name,z in stages]
 
-def probe_plan(model,name,target,start,lift_min_seconds=8.,*,tool_yaw=None,approach_min_seconds=8.,board_bounds=None):
+def probe_plan(model,name,target,start,lift_min_seconds=8.,*,tool_yaw=None,approach_min_seconds=8.,board_bounds=None,continuous=False):
     if not math.isfinite(lift_min_seconds) or not 2<=lift_min_seconds<=8:
         raise ValueError('상승 최소 시간은 2~8 시뮬레이션 초 범위입니다.')
+    if continuous and name == 'lift_clearance':
+        return straight_line_plan(model, target, start, tool_yaw, speed=.035,
+                                  board_bounds=board_bounds, min_seconds=lift_min_seconds)
     if board_bounds is not None and name == 'grasp_height':
-        return straight_line_plan(model, target, start, tool_yaw, speed=.010,
-                                  board_bounds=board_bounds, min_seconds=2.5)
+        return straight_line_plan(model, target, start, tool_yaw, speed=.085 if continuous else .034,
+                                  board_bounds=board_bounds, min_seconds=1.0,
+                                  max_joint_speed=.85 if continuous else .25)
     minimum, speed = max(5., approach_min_seconds), .25
     if approach_min_seconds <= 2.:
         if name in ('hover', 'descend_80mm', 'descend_50mm'):
             minimum, speed = approach_min_seconds, .8 if approach_min_seconds == 1.5 else .6
         elif name == 'grasp_height' and approach_min_seconds == 1.5:
             minimum, speed = 2.5, .4
+    if continuous and name == 'hover':
+        minimum, speed = 1.3, 1.0
+    if board_bounds is not None and name in ('descend_80mm', 'descend_50mm'):
+        minimum, speed = .65, 1.3
     plan=make_plan(model,target,start,terminal_zone=target,tool_yaw=tool_yaw,
                    min_seconds=minimum,max_joint_speed=speed,board_bounds=board_bounds)
     if name.startswith(('test_lift','lift_')) and lift_min_seconds<8:
@@ -136,11 +222,11 @@ def probe_plan(model,name,target,start,lift_min_seconds=8.,*,tool_yaw=None,appro
             'peak_acceleration_rad_s2':6*delta/(available*available)}
     return plan
 
-def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False,*,tool_yaw=None,approach_min_seconds=8.,source="e2",full_board=False):
+def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=GRASP_Z,safe_final_lift=False,*,tool_yaw=None,approach_min_seconds=8.,source="e2",full_board=False,continuous=False):
     from .prepare_robot_world import COMPACT_BOUNDS
     plans=[];q=np.array(start,dtype=float)
-    for name,target in probe_targets(stop_height,grasp_height,safe_final_lift,source=source,full_board=full_board):
-        plan=probe_plan(model,name,target,q,lift_min_seconds,tool_yaw=tool_yaw,approach_min_seconds=approach_min_seconds,board_bounds=COMPACT_BOUNDS if full_board else None)
+    for name,target in probe_targets(stop_height,grasp_height,safe_final_lift,source=source,full_board=full_board,continuous=continuous):
+        plan=probe_plan(model,name,target,q,lift_min_seconds,tool_yaw=tool_yaw,approach_min_seconds=approach_min_seconds,board_bounds=COMPACT_BOUNDS if full_board else None,continuous=continuous)
         plan['stage']=name;plan['scope']='isolated pawn contact probe; mesh/self collision not checked'
         plans.append(plan);q=np.array(plan['target_rad'])
     return plans
@@ -148,7 +234,7 @@ def build_preview(model,start,lift_min_seconds=8.,stop_height=.12,grasp_height=G
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--full-board-test", action="store_true")
-    p.add_argument("--source", choices=("e2", "e3", "d4"), default="e2")
+    p.add_argument("--source", choices=("e2", "e3", "d4", "e4", "d5"), default="e2")
     p.add_argument('--urdf',default='runs/omx_f.urdf')
     p.add_argument('--execute',action='store_true')
     p.add_argument('--close-angle',type=float,default=CLOSE,help='닫기 비교시험 목표(rad), 0.05~0.15; 기본0.10')
@@ -163,13 +249,20 @@ def main():
     p.add_argument('--release',action='store_true',help='시험 후 현재 위치에서 그리퍼 열기만 실행. 물체가 떨어질 수 있음')
     args=p.parse_args()
     from .prepare_robot_world import COMPACT_BOUNDS
-    if args.full_board_test and args.source != "e2":
-        p.error("전체 배치 파지는 e2에서만 지원합니다.")
-    entity = "black_pawn_d4" if args.source == "d4" else "white_pawn_e2"
+    if args.full_board_test and args.execute and not args.contact_diagnostics:
+        p.error("전체 배치 파지에는 --contact-diagnostics가 필요합니다.")
+    compact_entities = {'e2': 'white_pawn_e2', 'e4': 'white_pawn_e4', 'd5': 'black_pawn_d5'}
+    if args.full_board_test and args.source not in compact_entities:
+        p.error("전체 배치 파지 출발 칸은 e2, e4, d5입니다.")
+    if not args.full_board_test and args.source in ('e4', 'd5'):
+        p.error("e4와 d5 출발은 전체 배치 전용입니다.")
+    entity = (compact_entities[args.source] if args.full_board_test else
+              'black_pawn_d4' if args.source == 'd4' else 'white_pawn_e2')
     tool_yaw = None
     if args.full_board_test:
         tool_yaw = math.pi / 2
         args.grasp_height = COMPACT_GRASP_Z
+        args.close_angle = COMPACT_CLOSE
     elif args.align_grip_with_transport:
         tool_yaw = -math.pi / 2 if args.source == 'd4' else math.pi / 2
     open_angle = COMPACT_OPEN if args.full_board_test else OPEN
@@ -178,6 +271,7 @@ def main():
     if not math.isfinite(args.lift_min_seconds) or not 2<=args.lift_min_seconds<=8:p.error('--lift-min-seconds 범위: 2~8')
     if not math.isfinite(args.stop_height) or not .05<=args.stop_height<=.12:p.error('--stop-height 범위: 0.05~0.12')
     if not args.full_board_test and (not math.isfinite(args.grasp_height) or not .0125<=args.grasp_height<=.0225):p.error('--grasp-height 범위: 0.0125~0.0225m')
+    continuous = args.quick_checks and args.full_board_test
     sim=None;tracker=None;records=[{'stage':'parameters','close_angle_rad':args.close_angle,'grasp_z_m':args.grasp_height,'lift_min_seconds':args.lift_min_seconds,'stop_height_m':args.stop_height,'contact_diagnostics':args.contact_diagnostics}]
     records[0]['tool_yaw_rad'] = tool_yaw
     records[0]['open_angle_rad'] = open_angle
@@ -194,17 +288,17 @@ def main():
             if not sim:raise ValueError('--release에는 --execute가 필요합니다.')
             records.append({'stage':'release','feedback':grip(sim,open_angle,True)})
             return 0
-        plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5),args.lift_min_seconds,args.stop_height,args.grasp_height,args.safe_final_lift,tool_yaw=tool_yaw,approach_min_seconds=args.approach_min_seconds,source=args.source,full_board=args.full_board_test)
+        plans=build_preview(model,sim.sample.copy() if sim else np.zeros(5),args.lift_min_seconds,args.stop_height,args.grasp_height,args.safe_final_lift,tool_yaw=tool_yaw,approach_min_seconds=args.approach_min_seconds,source=args.source,full_board=args.full_board_test,continuous=continuous)
         print(f'시험: {args.source} 폰 / 동적 물리 접촉 / 그리퍼 열기 {open_angle:.2f}rad, 닫기 목표 {args.close_angle:.3f}rad')
         print('TCP 파지 높이:',args.grasp_height,'m; 초기 접근: 0.12m; 최종 상승:',args.stop_height,'m')
-        hold_description = '최종 높이에서만 3초 유지' if args.quick_checks else '각 높이에서 3초 유지'
+        hold_description = '연속 상승 중 위치 확인' if continuous else '각 높이에서 최신 피드백 확인' if args.quick_checks else '각 높이에서 3초 유지'
         print('상승 구간 최소 시간:',args.lift_min_seconds,'초 /', hold_description, '/ 기울기 제한: 20도')
-        if args.safe_final_lift:print('0.05m 이후 최종 상승을 두 구간으로 나눕니다.')
+        if args.safe_final_lift and not continuous:print('0.05m 이후 최종 상승을 두 구간으로 나눕니다.')
         if not sim:
             records.extend(plans)
             print('계산만 완료. --execute일 때 관절 명령을 전송합니다. 실제 파지 여부는 화면으로 확인해야 합니다.')
             return 0
-        tracker=PawnTracker(sim,ROOT/'runs/grasp_pose_bridge.log',with_contacts=args.contact_diagnostics,model=model,entity=entity)
+        tracker=PawnTracker(sim,ROOT/'runs/grasp_pose_bridge.log',with_contacts=args.contact_diagnostics,model=model,entity=entity,full_board=args.full_board_test)
         baseline=tracker.fresh()
         expected=plans[0]['target_xyz_m'][:2]+[.005]
         if np.linalg.norm(np.array(baseline['xyz_m'])[:2]-expected[:2])>.003 or abs(baseline['xyz_m'][2]-.005)>.003:
@@ -220,13 +314,13 @@ def main():
             records.append({'stage':'contact_preflight','trace':str(tracker.contacts.path),'contacts':tracker.contacts.snapshot()})
             print('원본 메시 접촉 기록 준비:',tracker.contacts.path,flush=True)
         # Snapshot plan is re-derived from fresh measured joints before each stage.
-        for index,(name,target) in enumerate(probe_targets(args.stop_height,args.grasp_height,args.safe_final_lift,source=args.source,full_board=args.full_board_test)):
+        for index,(name,target) in enumerate(probe_targets(args.stop_height,args.grasp_height,args.safe_final_lift,source=args.source,full_board=args.full_board_test,continuous=continuous)):
             if index==1:
                 if tracker.contacts is not None:tracker.contacts.stage='open'
-                print('그리퍼 열기');records.append({'stage':'open','feedback':grip(sim,open_angle,True,quick=args.quick_checks)})
+                print('그리퍼 열기');records.append({'stage':'open','feedback':grip(sim,open_angle,True,quick=args.quick_checks,fast_pick=args.full_board_test)})
             if tracker.contacts is not None:tracker.contacts.stage=name
             print('실행:',name,flush=True)
-            plan=probe_plan(model,name,target,sim.sample.copy(),args.lift_min_seconds,tool_yaw=tool_yaw,approach_min_seconds=args.approach_min_seconds,board_bounds=COMPACT_BOUNDS if args.full_board_test else None)
+            plan=probe_plan(model,name,target,sim.sample.copy(),args.lift_min_seconds,tool_yaw=tool_yaw,approach_min_seconds=args.approach_min_seconds,board_bounds=COMPACT_BOUNDS if args.full_board_test else None,continuous=continuous)
             plan['stage']=name
             monitor = None
             if args.full_board_test and (name.startswith('descend_') or name == 'grasp_height'):
@@ -235,14 +329,44 @@ def main():
                     now = sim.node.get_clock().now().nanoseconds / 1e9
                     if frame is not None and 0 <= now - frame['received_sim_s'] <= .15:
                         for pair in frame['pairs']:
-                            if pair['pawn_body'] is not None and pair['kind'] == 'other':
+                            if pair['pawn_body'] is None:
+                                continue
+                            if pair['kind'] == 'other':
                                 raise RuntimeError('파지 접근 중 폰과 주변 기물 접촉: '
                                                    + ', '.join(pair['collision_names']))
+                            if pair['kind'] in ('finger1', 'finger2') and any(
+                                normal is not None and abs(normal[2]) >= .75
+                                for normal in pair['normals_world']
+                            ):
+                                raise RuntimeError('파지 접근 중 열린 손가락이 폰 윗면에 닿았습니다.')
                     fingers = [sim.positions.get('gripper_joint_1', open_angle),
                                -sim.positions.get('gripper_joint_2', -open_angle)]
                     if max(abs(angle - open_angle) for angle in fingers) > .035:
                         raise RuntimeError(f'파지 접근 중 손가락이 열린 목표에서 벗어났습니다: {fingers}')
-            feedback=sim.execute(plan,model,monitor=monitor)
+            if continuous and name == 'lift_clearance':
+                last_pose_sequence = tracker.sequence
+
+                def monitor():
+                    nonlocal last_pose_sequence
+                    if tracker.error:
+                        raise RuntimeError(tracker.error)
+                    if last_pose_sequence == tracker.sequence:
+                        return
+                    last_pose_sequence = tracker.sequence
+                    expected_rise = model.forward(sim.sample)[2, 3] - args.grasp_height
+                    if expected_rise >= .007:
+                        check_lift(tracker.pose, baseline, expected_rise, allow_extra_rise=True)
+
+            if args.full_board_test and name == 'hover':
+                # Descent is re-planned from the measured pose at this 120 mm entry point.
+                feedback=sim.execute(plan,model,monitor=monitor,wrist_tolerance_rad=.025,
+                                     joint_tolerance_rad=.012,tcp_tolerance_m=.002,
+                                     correction_board_bounds=COMPACT_BOUNDS,track_sim_progress=True)
+            elif args.full_board_test and name == 'grasp_height':
+                feedback=sim.execute(plan,model,monitor=monitor,correction_board_bounds=COMPACT_BOUNDS,
+                                     track_sim_progress=True)
+            else:
+                feedback=sim.execute(plan,model,monitor=monitor)
             feedback['gripper_observed_rad']=[sim.positions.get('gripper_joint_1'),sim.positions.get('gripper_joint_2')]
             feedback['pawn_pose']=tracker.fresh()
             if tracker.contacts is not None:feedback['contacts']=tracker.contacts.snapshot()
@@ -250,7 +374,8 @@ def main():
             if name=='grasp_height':
                 print('그리퍼 닫기. 접촉 시 목표각에 도달하지 않을 수 있습니다.')
                 if tracker.contacts is not None:tracker.contacts.stage='close'
-                closed=grip(sim,args.close_angle,False,quick=args.quick_checks,contacts=tracker.contacts)
+                closed=grip(sim,args.close_angle,False,quick=args.quick_checks,contacts=tracker.contacts,
+                            require_side_contacts=args.full_board_test,fast_pick=args.full_board_test)
                 closed['pawn_pose']=tracker.fresh()
                 if tracker.contacts is not None:
                     closed['contacts']=tracker.contacts.snapshot()
@@ -260,7 +385,7 @@ def main():
                 if tracker.contacts is not None:tracker.contacts.stage=name+'_hold'
                 print('폰 상승·유지 확인:',name,flush=True)
                 try:
-                    seconds = 0. if args.quick_checks and name != plans[-1]['stage'] else 3.
+                    seconds = 0. if args.quick_checks else 3.
                     check=tracker.hold_check(baseline,float(target[2])-args.grasp_height,seconds=seconds)
                 except Exception as e:
                     records.append({'stage':name+'_verification','status':'failed','reason':str(e),

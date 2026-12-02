@@ -24,9 +24,10 @@ from .carry_geometry import check_clearance, tallest_piece_top
 def squares(full_board=False):
     board = json.loads((ROOT / 'sim/square_centers.json').read_text())['squares']
     if full_board:
-        from .prepare_robot_world import compact_square
+        from .prepare_robot_world import CAPTURE_BIN_XY, compact_square
         for square, coords in board.items():
             coords['x'], coords['y'] = compact_square(square)
+        board['capture_bin'] = dict(zip(('x', 'y'), CAPTURE_BIN_XY))
     return board
 
 
@@ -104,19 +105,19 @@ class TransportMonitor:
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--full-board-test',action='store_true')
-    p.add_argument('--entity', choices=('white_pawn_e2', 'black_pawn_d4'), default='white_pawn_e2')
+    p.add_argument('--entity', choices=('white_pawn_e2', 'black_pawn_d4', 'white_pawn_e4', 'black_pawn_d5'), default='white_pawn_e2')
     p.add_argument('--from-square',default='e2')
     p.add_argument('--to-square',default='e4')
     p.add_argument('--urdf',default='runs/omx_f.urdf')
     p.add_argument('--prehold-seconds',type=float,default=3.)
     p.add_argument('--posthold-seconds',type=float,default=5.)
-    p.add_argument('--speed-mm-s', type=float, choices=(1., 1.25, 1.5), default=1.)
+    p.add_argument('--speed-mm-s', type=float, choices=(1., 1.25, 1.5, 6.), default=1.)
     p.add_argument('--quick-checks', action='store_true', help='고정 유지 대기 없이 센서 샘플 검사')
     p.add_argument('--segments',type=int,default=2,help='정지 검사가 포함된 수평 운반 구간 수, 기본 2')
     args=p.parse_args()
     from .prepare_robot_world import COMPACT_BOUNDS
     board=squares(args.full_board_test)
-    if args.from_square not in board or args.to_square not in board:
+    if args.from_square not in board or args.from_square == 'capture_bin' or args.to_square not in board:
         p.error('출발/도착 칸이 잘못되었습니다.')
     if args.from_square==args.to_square:p.error('출발 칸과 도착 칸은 달라야 합니다.')
     if not 3<=args.prehold_seconds<=10 or not 3<=args.posthold_seconds<=10:
@@ -131,7 +132,7 @@ def main():
         model=ArmModel(Path(args.urdf).read_text())
         sim=Simulator(model)
         result['original_mesh']=original_mesh_info(sim.robot_description)
-        tracker=PawnTracker(sim,ROOT/'runs/carry_current_bridge.log',with_contacts=True,model=model,entity=args.entity)
+        tracker=PawnTracker(sim,ROOT/'runs/carry_current_bridge.log',with_contacts=True,model=model,entity=args.entity,full_board=args.full_board_test)
         tracker.contacts.fresh()
 
         initial=tracker.fresh()
@@ -159,11 +160,13 @@ def main():
                         tool_yaw_rad=tool_yaw)
             segment = {'plan': plan}
             result['segments'].append(segment)
-            print(f'실행: 파지 유지 수평 운반 {index}/{args.segments}',args.from_square+' -> '+args.to_square,flush=True)
+            print(f'실행: 수평 운반 {index}/{args.segments} {args.from_square} → {args.to_square}'
+                  f' / 최대 {args.speed_mm_s:g}mm/s / 계획 {plan["duration_sim_s"]:.1f} 시뮬레이션 초',
+                  flush=True)
             tracker.contacts.fresh()
             tracker.fresh()
             monitor = TransportMonitor(sim, model, tracker, pawn, tcp, obstacle_top)
-            segment['motion_feedback'] = sim.execute(plan, model, monitor=monitor)
+            segment['motion_feedback'] = sim.execute(plan, model, monitor=monitor, track_sim_progress=True)
             if not args.quick_checks:
                 print(f'구간 {index}/{args.segments} 운반 후 유지 검사:',flush=True)
                 segment['hold'] = inspect_current(sim,model,tracker,3.,obstacle_top)

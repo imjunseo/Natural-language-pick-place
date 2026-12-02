@@ -10,7 +10,7 @@ from unittest.mock import patch
 import chess
 
 from chess_robot.__main__ import main
-from chess_robot.backends import GazeboArmBackend, TWO_PAWN_FEN
+from chess_robot.backends import GazeboArmBackend, TWO_PAWN_FEN, PAWN_CAPTURE_FEN
 from chess_robot.core import Session
 
 
@@ -37,6 +37,34 @@ class GazeboArmCommandTests(unittest.TestCase):
         self.assertEqual((code, calls, record['status'], record['fen']),
                          (0, 1, 'committed', board.fen()))
         self.assertEqual(record['verification'], 'gazebo-placement-after-retreat')
+
+    def test_pawn_capture_runs_both_transfers_before_committing(self):
+        before = {'e4': {'white_fraction': .35, 'black_fraction': 0.},
+                  'd5': {'white_fraction': 0., 'black_fraction': .35}}
+        after = {'e4': {'white_fraction': 0., 'black_fraction': 0.},
+                 'd5': {'white_fraction': .35, 'black_fraction': 0.}}
+        for returncode, expected in ((0, 'committed'), (1, 'blocked')):
+            with self.subTest(returncode=returncode), tempfile.TemporaryDirectory() as directory:
+                log = Path(directory) / 'session.jsonl'
+                argv = ['chess_robot', '--backend', 'gazebo-arm', '--pawn-capture-test',
+                        '--log', str(log), '--command', 'e4 폰으로 d5 폰을 잡아']
+                with patch('sys.argv', argv), patch(
+                    'chess_robot.camera_vision.compact_board_scores', side_effect=[before, after]
+                ), patch('chess_robot.backends.subprocess.run', side_effect=[
+                    subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], returncode)
+                ]) as motion, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), returncode)
+                record = json.loads(log.read_text(encoding='utf-8'))
+                self.assertEqual(record['status'], expected)
+                self.assertEqual(record['plan']['transfers'], [
+                    {'entity': 'black_pawn_d5', 'from': 'd5', 'to': 'capture_bin'},
+                    {'entity': 'white_pawn_e4', 'from': 'e4', 'to': 'd5'},
+                ])
+                self.assertIn('--pawn-capture-test', motion.call_args.args[0])
+                board = chess.Board(PAWN_CAPTURE_FEN)
+                if not returncode:
+                    board.push_uci('e4d5')
+                self.assertEqual(record['fen'], board.fen())
 
     def test_e3_command_passes_destination_and_commits(self):
         code, record, calls = self.run_command('e2 폰을 e3로 옮겨', destination='e3')

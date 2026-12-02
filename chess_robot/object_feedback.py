@@ -27,13 +27,18 @@ def check_lift(pose,baseline,expected_rise,*,allow_extra_rise=False):
     return {'rise_m':rise,'horizontal_shift_m':side,'pose':pose,'source':'Gazebo model pose; not camera'}
 
 class PawnTracker:
-    def __init__(self,sim,log_path,with_contacts=False,model=None,*,entity="white_pawn_e2"):
+    def __init__(self,sim,log_path,with_contacts=False,model=None,*,entity="white_pawn_e2",full_board=False):
         from geometry_msgs.msg import PoseStamped
         from rclpy.qos import qos_profile_sensor_data
         self.sim=sim;self.pose=None;self.error=None;self.sequence=0;self.pose_received_sim_s=None
         self.contacts=None
         self.model=model
         self.entity=entity
+        self.pawn_geometry = {}
+        if full_board:
+            from .prepare_robot_world import COMPACT_PAWN_HEIGHT_M, COMPACT_PAWN_RADIUS_M
+            self.pawn_geometry = {'pawn_height_m': COMPACT_PAWN_HEIGHT_M,
+                                  'pawn_radius_m': COMPACT_PAWN_RADIUS_M}
         suffix='' if entity=='white_pawn_e2' else '/'+entity
         pose_topic='/chess/grasp_pawn_pose'+suffix
         self.contact_topic='/chess/grasp_contacts'+suffix
@@ -57,7 +62,7 @@ class PawnTracker:
             self.error='폰 pose 기준 프레임이 예상과 다릅니다: '+msg.header.frame_id
             return
         try:
-            self.pose=pose_values(msg);self.sequence+=1
+            self.pose={**pose_values(msg), **self.pawn_geometry};self.sequence+=1
             self.pose_received_sim_s=self.sim.node.get_clock().now().nanoseconds/1e9
         except ValueError as e:self.error=str(e)
     def fresh(self,timeout=5):
