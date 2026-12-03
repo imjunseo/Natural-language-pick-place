@@ -67,7 +67,7 @@ def summarize(msg,pose=None,entity=PAWN):
                 values=[cross([p[i]-center[i] for i in range(3)],f) for p,f in zip(points,on_pawn)]
                 moment=[sum(v[i] for v in values) for i in range(3)]
         joined=' '.join(names)
-        kind='finger1' if '::link6::' in joined else 'finger2' if '::link7::' in joined else 'board' if any(name in joined for name in ('chessboard::', 'capture_tray::')) else 'other'
+        kind='finger1' if '::link6::' in joined else 'finger2' if '::link7::' in joined else 'board' if any(name in joined for name in ('chessboard::', 'capture_tray::', 'reserve_tray::')) else 'other'
         depths=[float(d) for d in c.depths if math.isfinite(d)]
         pairs.append({'kind':kind,'collision_names':names,'collision_ids':[int(c.collision1.id),int(c.collision2.id)],
             'pawn_body':1 if sign==1 else 2 if sign==-1 else None,

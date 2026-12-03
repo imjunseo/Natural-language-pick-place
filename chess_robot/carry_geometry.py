@@ -36,6 +36,6 @@ def pawn_lowest_z(pose,height=None,radius=None):
 def check_clearance(pose,obstacle_top,margin=.01):
     bottom=pawn_lowest_z(pose)
     if bottom<obstacle_top+margin:
-        raise RuntimeError(f'운반 여유 높이 부족: 폰 하단 {bottom*1000:.1f}mm / 필요 {(obstacle_top+margin)*1000:.1f}mm')
+        raise RuntimeError(f'운반 여유 높이 부족: 기물 하단 {bottom*1000:.3f}mm / 필요 {(obstacle_top+margin)*1000:.3f}mm')
     return {'pawn_lowest_z_m':bottom,'reference_obstacle_top_m':obstacle_top,
             'required_margin_m':margin,'scope':'vertical pawn envelope only; isolated scene; no arm mesh collision verification'}

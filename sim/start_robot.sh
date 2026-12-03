@@ -16,9 +16,17 @@ CHESS_FULL_BOARD=false
 CHESS_GRASP_TEST=false
 CHESS_CONTACT_DIAGNOSTICS=false
 CHESS_EFFORT_LIMIT=''
+CHESS_FEATURE_TEST=''
 while [[ "$#" -gt 0 ]]; do
     CHESS_OPTION="$1"
     case "$CHESS_OPTION" in
+        --feature-test)
+            if [[ "$#" -lt 2 ]]; then echo '--feature-test 이름을 지정하세요.' >&2; exit 1; fi
+            CHESS_FEATURE_TEST="$2"
+            CHESS_FULL_BOARD=true
+            CHESS_CONTACT_DIAGNOSTICS=true
+            CHESS_PREP_ARGS+=(--full-board-test --feature-test "$2")
+            shift ;;
         --pawn-capture-test) CHESS_FULL_BOARD=true; CHESS_CONTACT_DIAGNOSTICS=true; CHESS_PREP_ARGS+=(--full-board-test --pawn-capture-test) ;;
         --full-board-test) CHESS_FULL_BOARD=true; CHESS_PREP_ARGS+=(--full-board-test) ;;
         --two-pawn-test) CHESS_GRASP_TEST=true; CHESS_PREP_ARGS+=(--two-pawn-test) ;;
@@ -28,7 +36,7 @@ while [[ "$#" -gt 0 ]]; do
         --gripper-effort-limit)
             if [[ "$#" -lt 2 ]]; then echo '--gripper-effort-limit 값이 필요합니다.' >&2; exit 1; fi
             CHESS_EFFORT_LIMIT="$2"; shift ;;
-        *) echo '사용법: bash sim/start_robot.sh [--no-camera] [--full-board-test | --pawn-capture-test] [--two-pawn-test] [--grasp-test [--contact-diagnostics] [--gripper-effort-limit 0.06]]' >&2; exit 1 ;;
+        *) echo '사용법: bash sim/start_robot.sh [--no-camera] [--full-board-test | --pawn-capture-test | --feature-test 이름] [--two-pawn-test] [--grasp-test [--contact-diagnostics] [--gripper-effort-limit 0.06]]' >&2; exit 1 ;;
     esac
     shift
 done
@@ -45,13 +53,23 @@ if "$CHESS_CONTACT_DIAGNOSTICS" && ! "$CHESS_GRASP_TEST" && ! "$CHESS_FULL_BOARD
 fi
 if "$CHESS_GRASP_TEST"; then CHESS_PREP_ARGS+=(--grasp-test); fi
 if "$CHESS_CONTACT_DIAGNOSTICS"; then CHESS_PREP_ARGS+=(--contact-diagnostics); fi
-CHESS_WORLD_STEM="$(python3 -m chess_robot.prepare_robot_world --print-stem "${CHESS_PREP_ARGS[@]}")"
+CHESS_WORLD_PYTHON=python3
+if [[ -n "$CHESS_FEATURE_TEST" ]]; then
+    CHESS_WORLD_PYTHON="${CHESS_VENV:-$HOME/chess_robot_venv}/bin/python"
+    if [[ ! -x "$CHESS_WORLD_PYTHON" ]]; then
+        echo '체스 프로젝트 가상환경이 없습니다. CHESS_VENV로 경로를 지정할 수 있습니다.' >&2
+        exit 1
+    fi
+fi
+CHESS_WORLD_STEM="$("$CHESS_WORLD_PYTHON" -m chess_robot.prepare_robot_world --print-stem "${CHESS_PREP_ARGS[@]}")"
 if [[ "$CHESS_WORLD_STEM" == *[[:space:]]* ]]; then
     echo 'vendor gz_args가 공백 포함 경로를 지원하지 않습니다. 공백 없는 경로에서 실행하세요.' >&2
     exit 1
 fi
 if "$CHESS_CAMERA"; then echo 'OMX-AI, 체스판, 가상 카메라를 시작합니다.'; else echo 'OMX-AI와 체스판을 시작합니다. 가상 카메라가 꺼져 있습니다.'; fi
-if "$CHESS_FULL_BOARD"; then
+if [[ -n "$CHESS_FEATURE_TEST" ]]; then
+    printf '20×20cm 기능 시험 %s을 시작합니다.\n' "$CHESS_FEATURE_TEST"
+elif "$CHESS_FULL_BOARD"; then
     echo '20×20cm 보드 전체 배치: 32개 기물 위 접근 시험을 시작합니다.'
 elif "$CHESS_GRASP_TEST"; then
     echo '접촉 시험: 선택한 폰만 보드에 배치합니다.'

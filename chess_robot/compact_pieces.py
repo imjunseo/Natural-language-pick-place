@@ -42,10 +42,9 @@ PAWN_HEIGHT_M = PAWN[-1][0] / 1000
 PAWN_RADIUS_M = max(radius for _, radius, _ in PAWN) / 1000
 
 
-def write_mesh(path, kind):
-    """Write one closed triangular mesh for both rendering and contact."""
+def write_mesh(path, kind, *, sides=32):
+    """Write a closed triangular mesh with one normal per face."""
     profile = PROFILES[kind]
-    sides = 32
     vertices = []
     faces = []
     for ring, (z, radius, offset) in enumerate(profile):
@@ -53,7 +52,7 @@ def write_mesh(path, kind):
             theta = 2 * math.pi * index / sides
             height = z
             r = radius
-            if ring == len(profile) - 1 and kind == 'rook' and index % 8 < 4:
+            if ring == len(profile) - 1 and kind == 'rook' and index % (sides // 4) < sides // 8:
                 height -= 2.5
             if ring == 8 and kind == 'queen':
                 height += .5 * math.cos(8 * theta)
@@ -91,11 +90,11 @@ def write_mesh(path, kind):
     path.write_text('\n'.join(lines) + '\n', encoding='ascii')
 
 
-def apply_mesh(model, path, kind):
+def apply_mesh(model, visual_path, collision_path, kind):
     body = model.find('link')
     body.find('pose').text = '0 0 0 0 0 0'
-    for element in (body.find('visual'), body.find('collision')):
-        geometry = element.find('geometry')
+    for role, path in (('visual', visual_path), ('collision', collision_path)):
+        geometry = body.find(f'{role}/geometry')
         geometry.clear()
         ET.SubElement(ET.SubElement(geometry, 'mesh'), 'uri').text = path.resolve().as_uri()
 

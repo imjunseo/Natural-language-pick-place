@@ -21,6 +21,32 @@ class FlowTests(unittest.TestCase):
             s=Session(); before=s.board.fen()
             with self.assertRaises(CommandError): s.plan(text)
             self.assertEqual(s.board.fen(),before)
+    def test_check_requires_legal_escape_without_changing_board(self):
+        s = Session('4r2k/8/8/8/2B5/8/P7/4K3 w - - 0 1')
+        before = s.board.fen()
+        with self.assertRaisesRegex(CommandError, '체크 상황.*다시 입력'):
+            s.plan('a2 폰을 a3으로 옮겨')
+        self.assertEqual(s.board.fen(), before)
+        self.assertFalse(s.blocked)
+        self.apply(s, 'c4 비숍을 e2로 옮겨')
+        self.assertEqual(s.board.piece_at(chess.E2), chess.Piece(chess.BISHOP, chess.WHITE))
+
+    def test_san_and_korean_destination_resolve_legal_moves(self):
+        s = Session()
+        self.assertEqual(s.plan('나이트를 f3으로 옮겨')['uci'], 'g1f3')
+        self.assertEqual(s.plan('Nf3')['uci'], 'g1f3')
+        for command in ('e4', 'd5'):
+            self.apply(s, command)
+        self.assertEqual(s.plan('폰으로 d5를 잡아')['uci'], 'e4d5')
+        self.assertEqual(s.plan('exd5')['uci'], 'e4d5')
+
+    def test_ambiguous_destination_requests_source(self):
+        s = Session('7k/8/8/8/8/8/8/KN3N2 w - - 0 1')
+        for command in ('나이트를 d2로 옮겨', 'Nd2'):
+            with self.assertRaisesRegex(CommandError, '출발 칸을 지정.*b1, f1'):
+                s.plan(command)
+        self.assertEqual(s.plan('Nbd2')['uci'], 'b1d2')
+
     def test_castle(self):
         s=Session('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1')
         p=self.apply(s,'e1g1')
@@ -32,9 +58,27 @@ class FlowTests(unittest.TestCase):
         p=self.apply(s,'e5d6')
         self.assertEqual(p['transfers'][0]['from'],'d5')
         self.assertNotIn(chess.D5,s.entities)
-    def test_promotion_rejected_before_execution(self):
-        s=Session('7k/P7/8/8/8/8/8/7K w - - 0 1')
-        with self.assertRaises(CommandError): s.plan('a7a8q')
+    def test_promotion_replaces_pawn_with_selected_piece(self):
+        for name, piece in (('퀸', chess.QUEEN), ('룩', chess.ROOK),
+                            ('비숍', chess.BISHOP), ('나이트', chess.KNIGHT)):
+            with self.subTest(piece=name):
+                s = Session('7k/P7/8/8/8/8/8/7K w - - 0 1')
+                with self.assertRaisesRegex(CommandError, '승격할 기물'):
+                    s.plan('a7a8')
+                backend = MemoryBackend(s.board)
+                plan = s.plan(f'a7 폰을 a8에서 {name}으로 승격해')
+                backend.execute(plan)
+                self.assertTrue(backend.verify(plan))
+                s.commit(plan)
+                self.assertEqual(s.board.piece_type_at(chess.A8), piece)
+                self.assertEqual(s.entities[chess.A8], plan['promotion']['replacement_entity'])
+                self.assertNotIn(chess.A7, s.entities)
+
+    def test_promotion_can_capture(self):
+        s = Session('1r5k/P7/8/8/8/8/8/7K w - - 0 1')
+        plan = self.apply(s, 'a7b8n')
+        self.assertEqual(plan['transfers'][0]['to'], 'capture_bin')
+        self.assertEqual(s.board.piece_at(chess.B8), chess.Piece(chess.KNIGHT, chess.WHITE))
     def test_failed_verification_blocks(self):
         s=Session(); p=s.plan('e2e4'); s.blocked=True
         with self.assertRaises(CommandError): s.commit(p)

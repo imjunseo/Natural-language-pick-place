@@ -34,6 +34,8 @@ class GazeboPoseBackend:
         if result.returncode or not re.search(r'data:\s*true\b', result.stdout):
             raise RuntimeError('Gazebo 위치 변경 응답 실패: ' + result.stdout + result.stderr)
     def execute(self, plan):
+        if 'promotion' in plan:
+            raise CommandError('Gazebo 위치 시험에는 승격 기물 교체가 연결되어 있지 않습니다.')
         # Service responses acknowledge commands, not grasp or physical completion.
         for action in plan['transfers']:
             a = COORDS['squares'][action['from']]
@@ -64,10 +66,13 @@ class GazeboArmBackend:
 
     label = 'gazebo-arm-e2-e4'
 
-    def __init__(self, board, *, camera_verify=False,two_pawn_test=False,full_board_test=False,pawn_capture_test=False):
+    def __init__(self, board, *, camera_verify=False,two_pawn_test=False,full_board_test=False,pawn_capture_test=False,feature=None):
         if pawn_capture_test and not full_board_test:
             raise ValueError('폰 포획 시험은 전체 보드 전용입니다.')
         initial_fen = PAWN_CAPTURE_FEN if pawn_capture_test else TWO_PAWN_FEN if two_pawn_test else chess.STARTING_FEN
+        if feature:
+            from .feature_scenes import feature_trial
+            initial_fen, _ = feature_trial(feature)
         if board.fen() != initial_fen:
             raise ValueError('물리 팔 시험은 초기 보드 상태만 지원합니다.')
         self.verified_plan = None
@@ -75,6 +80,7 @@ class GazeboArmBackend:
         self.full_board_test = full_board_test
         self.two_pawn_test = two_pawn_test
         self.pawn_capture_test = pawn_capture_test
+        self.feature = feature
         if full_board_test:
             self.label = 'gazebo-arm-full-board'
         elif two_pawn_test:
@@ -82,6 +88,13 @@ class GazeboArmBackend:
 
     def execute(self, plan):
         self.verified_plan = None
+        if self.feature:
+            from .feature_scenes import execute_feature
+            execute_feature(self.feature, plan, ROOT)
+            self.verified_plan = plan
+            return
+        if 'promotion' in plan:
+            raise CommandError('Gazebo 로봇팔에는 승격 기물 교체가 연결되어 있지 않습니다.')
         moves = {'e2e3': ('white_pawn_e2', 'e2', 'e3'),
                  'e2e4': ('white_pawn_e2', 'e2', 'e4')}
         if self.full_board_test:

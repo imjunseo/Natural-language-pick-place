@@ -36,9 +36,10 @@ class PawnTracker:
         self.entity=entity
         self.pawn_geometry = {}
         if full_board:
-            from .prepare_robot_world import COMPACT_PAWN_HEIGHT_M, COMPACT_PAWN_RADIUS_M
-            self.pawn_geometry = {'pawn_height_m': COMPACT_PAWN_HEIGHT_M,
-                                  'pawn_radius_m': COMPACT_PAWN_RADIUS_M}
+            from .compact_pieces import PROFILES
+            profile = PROFILES[entity.split('_')[1]]
+            self.pawn_geometry = {'pawn_height_m': profile[-1][0] / 1000,
+                                  'pawn_radius_m': max(radius + abs(offset) for _, radius, offset in profile) / 1000}
         suffix='' if entity=='white_pawn_e2' else '/'+entity
         pose_topic='/chess/grasp_pawn_pose'+suffix
         self.contact_topic='/chess/grasp_contacts'+suffix

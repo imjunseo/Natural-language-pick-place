@@ -6,6 +6,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from .compact_pieces import PAWN_HEIGHT_M as COMPACT_PAWN_HEIGHT_M, PAWN_RADIUS_M as COMPACT_PAWN_RADIUS_M
 from .compact_pieces import PROFILES, apply_mesh, write_mesh
+from .feature_scenes import FEATURES, RESERVE_XY, feature_entities
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -19,6 +20,8 @@ CAPTURE_BIN_XY = (.1125, .120)
 
 def compact_square(square):
     """Board rotated so the robot is beside the center of the a-file."""
+    if square == 'reserve':
+        return RESERVE_XY
     file = ord(square[0]) - ord('a')
     rank = int(square[1]) - 1
     return ((file + 1.5) * COMPACT_SQUARE_M, (rank - 3.5) * COMPACT_SQUARE_M)
@@ -58,6 +61,8 @@ def configure_compact_board(world, mesh_dir, *, offset_grasp_neighbors=False):
     mesh_dir.mkdir(parents=True, exist_ok=True)
     for kind in PROFILES:
         write_mesh(mesh_dir / f'{kind}.obj', kind)
+        if kind != 'pawn':
+            write_mesh(mesh_dir / f'{kind}_collision.obj', kind, sides=16)
     world.set('name', COMPACT_WORLD)
     configure_compact_gui(world)
     board = world.find("model[@name='chessboard']")
@@ -79,14 +84,19 @@ def configure_compact_board(world, mesh_dir, *, offset_grasp_neighbors=False):
                 x += {'white_pawn_d2': -.003, 'white_pawn_f2': .003}.get(name, 0.)
             model.find('pose').text = f'{x:.6f} {y:.6f} 0.005 0 0 {math.pi / 2}'
             kind = name.split('_')[1]
-            apply_mesh(model, mesh_dir / f'{kind}.obj', kind)
+            visual_path = mesh_dir / f'{kind}.obj'
+            collision_path = visual_path if kind == 'pawn' else mesh_dir / f'{kind}_collision.obj'
+            apply_mesh(model, visual_path, collision_path, kind)
     camera = world.find("model[@name='overhead_camera']")
     if camera is not None:
+        camera.find('link/sensor/update_rate').text = '5'
         height = .005 + (.55 - .005) * scale
         camera.find('pose').text = f'{COMPACT_CENTER_X_M} 0 {height:.8f} 0 {math.pi / 2} {math.pi / 2}'
 
 
-def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=False,*,no_camera=False,two_pawn_test=False,full_board_test=False,pawn_capture_test=False):
+def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=False,*,no_camera=False,two_pawn_test=False,full_board_test=False,pawn_capture_test=False,feature=None):
+    if feature and (not full_board_test or not contact_diagnostics or no_camera or pawn_capture_test):
+        raise ValueError("기능 시험에는 전체 보드와 카메라·접촉 진단이 필요합니다.")
     if pawn_capture_test and not (full_board_test and contact_diagnostics and not no_camera):
         raise ValueError("폰 포획 시험에는 전체 보드, 접촉 진단 및 카메라가 필요합니다.")
     if full_board_test and grasp_test:
@@ -117,6 +127,21 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
                         world.find("plugin[@filename='gz-sim-sensors-system']")):
             if element is not None:
                 world.remove(element)
+    active_features = set()
+    if feature:
+        for model in list(world.findall('model')):
+            if model.get('name', '').startswith(('white_', 'black_')):
+                world.remove(model)
+        for name, (square, active) in feature_entities(feature).items():
+            model_type = name.rsplit('_', 1)[0]
+            model = ET.parse(models_dir / model_type / 'model.sdf').getroot().find('model')
+            model.set('name', name)
+            if model.find('pose') is None:
+                ET.SubElement(model, 'pose')
+            model.find('static').text = 'true'
+            world.append(model)
+            if active:
+                active_features.add(name)
     if full_board_test:
         configure_compact_board(world, output.parent / "compact_piece_meshes",
                                 offset_grasp_neighbors=contact_diagnostics)
@@ -129,9 +154,12 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
             pawn.set('name', name)
             x, y = compact_square(square)
             pawn.find('pose').text = f'{x} {y} .005 0 0 {math.pi / 2}'
-        x, y = CAPTURE_BIN_XY
+    tray_positions = [('capture_tray', CAPTURE_BIN_XY)] if pawn_capture_test or feature else []
+    if feature and feature.startswith('promote-'):
+        tray_positions.append(('reserve_tray', RESERVE_XY))
+    for tray_name, (x, y) in tray_positions:
         world.append(ET.fromstring(f"""
-            <model name="capture_tray">
+            <model name="{tray_name}">
               <static>true</static><pose>{x} {y} .0025 0 0 0</pose>
               <link name="tray">
                 <collision name="support"><geometry><box><size>.030 .030 .005</size></box></geometry></collision>
@@ -154,7 +182,7 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
             include_names=contacts.find('include_entity_names')
             if include_names is None:include_names=ET.SubElement(contacts,'include_entity_names')
             include_names.text='true'
-        active = {'white_pawn_e4', 'black_pawn_d5'} if pawn_capture_test else {'white_pawn_e2'}
+        active = active_features if feature else {'white_pawn_e4', 'black_pawn_d5'} if pawn_capture_test else {'white_pawn_e2'}
         if two_pawn_test:
             import json
             square = json.loads((ROOT/'sim/square_centers.json').read_text())['squares']['d4']
@@ -203,6 +231,7 @@ def main():
     p.add_argument('--two-pawn-test', action='store_true')
     p.add_argument('--full-board-test', action='store_true')
     p.add_argument('--pawn-capture-test', action='store_true')
+    p.add_argument('--feature-test', choices=FEATURES)
     args=p.parse_args()
     if args.contact_diagnostics and not (args.grasp_test or args.full_board_test):p.error('--contact-diagnostics에는 --grasp-test가 필요합니다.')
     output=Path(args.output)
@@ -212,7 +241,7 @@ def main():
     if args.grasp_test and args.output==str(ROOT/'runs/robot_world/chess_robot_world.sdf'):
         name = 'chess_two_pawn_test.sdf' if args.two_pawn_test else 'chess_grasp_test.sdf'
         output=ROOT/'runs/robot_world'/name
-    result=prepare(ROOT/'sim/chess_world.sdf',ROOT/'sim/models',output,args.grasp_test,args.contact_diagnostics,no_camera=args.no_camera,two_pawn_test=args.two_pawn_test,full_board_test=args.full_board_test,pawn_capture_test=args.pawn_capture_test)
+    result=prepare(ROOT/'sim/chess_world.sdf',ROOT/'sim/models',output,args.grasp_test,args.contact_diagnostics,no_camera=args.no_camera,two_pawn_test=args.two_pawn_test,full_board_test=args.full_board_test,pawn_capture_test=args.pawn_capture_test,feature=args.feature_test)
     print(result.with_suffix('') if args.print_stem else result)
 
 if __name__=='__main__':main()

@@ -9,7 +9,7 @@ import numpy as np
 
 from .arm_approach import ROOT, ArmExecutionError, Simulator, make_plan, straight_line_plan
 from .arm_kinematics import ArmModel
-from .carry_current import TransportMonitor, destination_square_status
+from .carry_current import TransportMonitor, destination_square_status, squares
 from .carry_geometry import pawn_lowest_z, tallest_piece_top
 from .grasp_probe import OPEN, check_scene, grip
 from .hold_inspect import inspect_current
@@ -52,16 +52,16 @@ def verify_placement(sim, tracker, board_z, seconds, square, *, full_board=False
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--full-board-test', action='store_true')
-    parser.add_argument('--to-square', choices=('e3', 'e4', 'd3', 'd5', 'capture_bin'), default='e4')
-    parser.add_argument('--entity', choices=('white_pawn_e2', 'black_pawn_d4', 'white_pawn_e4', 'black_pawn_d5'), default='white_pawn_e2')
+    parser.add_argument('--to-square', default='e4')
+    parser.add_argument('--entity', default='white_pawn_e2')
     parser.add_argument('--quick-checks', action='store_true', help='하강 전 고정 유지 대기를 생략')
     parser.add_argument('--camera-clear', action='store_true', help='팔을 촬영 칸 옆으로 이동')
     args = parser.parse_args()
     from .prepare_robot_world import COMPACT_BOUNDS, COMPACT_CAMERA_PARK
     bounds = COMPACT_BOUNDS if args.full_board_test else None
     square = args.to_square
-    if square in ('d5', 'capture_bin') and not args.full_board_test:
-        parser.error("d5 및 포획 트레이는 전체 배치 전용입니다.")
+    if square == 'reserve' or square not in squares(args.full_board_test) or (not args.full_board_test and square not in ('e3', 'e4', 'd3')):
+        parser.error("현재 장면에서 지원하지 않는 도착 위치입니다.")
     sim = tracker = None
     result = {'square': square, 'stage': 'preflight', 'descent': []}
     try:
@@ -121,7 +121,14 @@ def main():
             park = np.array(COMPACT_CAMERA_PARK if args.full_board_test else [.105, .10, .13])
             park_plan = make_plan(model, park, sim.sample.copy(), min_seconds=.9 if args.full_board_test else 2.,
                                   max_joint_speed=1.55 if args.full_board_test else .6, board_bounds=bounds)
-            result['camera_clear'] = sim.execute(park_plan, model)
+            if args.full_board_test:
+                park_plan['stage'] = 'place_camera_clear'
+                # The parked view is checked by the camera after the placement.
+                result['camera_clear'] = sim.execute(
+                    park_plan, model, wrist_tolerance_rad=.06, joint_tolerance_rad=.03,
+                    tcp_tolerance_m=.005, correction_board_bounds=bounds, track_sim_progress=True)
+            else:
+                result['camera_clear'] = sim.execute(park_plan, model)
         result['final'] = verify_placement(sim, tracker, board_z, 0. if args.quick_checks else 3., square, full_board=args.full_board_test)
         result['status'] = 'placement-verified'
         print(f'{square} 내려놓기·유지 확인 완료', flush=True)

@@ -66,7 +66,8 @@ class RobotWorldTests(unittest.TestCase):
                              '0.200000 0.200000 0.005000')
             for actual, expected in zip(compact_square('a1'), (.0375, -.0875)):
                 self.assertAlmostEqual(actual, expected)
-            self.assertIsNotNone(world.find("model[@name='overhead_camera']"))
+            camera = world.find("model[@name='overhead_camera']")
+            self.assertEqual(camera.findtext('link/sensor/update_rate'), '5')
 
     def test_compact_contact_scene_moves_only_e2_pawn(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,7 +90,7 @@ class RobotWorldTests(unittest.TestCase):
                 self.assertEqual(collision, (Path(tmp)/'compact_piece_meshes/pawn.obj').as_uri())
                 self.assertAlmostEqual(float(model.findtext('link/inertial/pose').split()[2]), .0125)
             meshes = list((Path(tmp)/'compact_piece_meshes').glob('*.obj'))
-            self.assertEqual(len(meshes), 6)
+            self.assertEqual(len(meshes), 11)
             for mesh in meshes:
                 from collections import Counter
                 edges = Counter()
@@ -114,7 +115,11 @@ class RobotWorldTests(unittest.TestCase):
                 x = float(neighbor.findtext('pose').split()[0])
                 self.assertAlmostEqual(x, compact_square(square)[0] + offset)
             king = world.find("model[@name='white_king_e1']")
-            self.assertTrue(king.findtext('link/collision/geometry/mesh/uri').endswith('/king.obj'))
+            self.assertTrue(king.findtext('link/visual/geometry/mesh/uri').endswith('/king.obj'))
+            self.assertTrue(king.findtext('link/collision/geometry/mesh/uri').endswith('/king_collision.obj'))
+            for collision in (mesh for mesh in meshes if mesh.stem.endswith('_collision')):
+                visual = collision.with_name(collision.name.replace('_collision', ''))
+                self.assertEqual(visual.read_text().count('\nf '), 2 * collision.read_text().count('\nf '))
 
     def test_reject_nonlocal_resource(self):
         with tempfile.TemporaryDirectory() as tmp:

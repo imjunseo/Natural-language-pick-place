@@ -167,11 +167,11 @@ class Simulator:
         deadline=wall_start+plan['duration_sim_s']*8+40
         planned=plan['duration_sim_s']
         grasp_correction = correction_board_bounds is not None and plan.get('stage') == 'grasp_height'
-        correction_joint_limit, correction_tcp_limit = (.035, .0045) if grasp_correction else (.20, .012)
+        correction_joint_limit, correction_tcp_limit = (.045, .006) if grasp_correction else (.20, .012)
         correction_low_margin = .0005 if grasp_correction else .005
         sim_deadline=planned+(3. if grasp_correction else 10.)
         correction_count=0
-        max_corrections = 1 if grasp_correction else 2
+        max_corrections = 2
         previous_correction_error = math.inf
         stable=0;last=self.sequence
         last_progress_wall=wall_start
@@ -205,7 +205,7 @@ class Simulator:
                         and feedback['tcp_error_m'] < .75 * previous_correction_error
                         and feedback['observed_tcp_xyz_m'][2] >= target[2] - correction_low_margin
                         and (not grasp_correction
-                             or np.linalg.norm(np.asarray(feedback['observed_tcp_xyz_m'][:2]) - target[:2]) <= .00125)):
+                             or np.linalg.norm(np.asarray(feedback['observed_tcp_xyz_m'][:2]) - target[:2]) <= .00175)):
                     model.preview_path(self.sample,goal,terminal_zone=target,
                                        board_bounds=correction_board_bounds)
                     correction_seconds = .8 if grasp_correction else 1.2
