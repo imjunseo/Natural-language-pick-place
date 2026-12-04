@@ -1,0 +1,112 @@
+# 자연어 체스 로봇 (OMX-F + Gazebo)
+
+한국어 명령으로 체스 기물을 집어 옮기는 프로그램. 규칙에 안 맞는 수는 이유를 알려 주고 다시 입력받는다.
+체크 상태에서는 체크를 벗어나는 수만 받는다.
+
+## 파일
+| 파일 | 하는 일 |
+|---|---|
+| `chess_robot.py` | 실행 파일 (명령 입력 → 해석 → 규칙 판정 → 팔 동작) |
+| `chess_parser.py` | 한국어 명령 해석 (키워드 규칙, 인터넷 필요 없음) |
+| `llm_parser.py` | 키워드로 못 알아들은 말을 LLM 으로 해석 (Claude API / OpenAI 호환 / 로컬 Ollama) |
+| `chess_rules.py` | 체스 규칙(python-chess), 잡기·캐슬링·앙파상·승격 동작 순서 |
+| `omx_ik.py` | OMX-F 역기구학 (ROBOTIS URDF 치수 기준) |
+| `motion.py` | 칸 좌표 → 팔 경로 (수직으로 내리고 올리기, 기물 위로 지나가기) |
+| `arm_executor.py` | ROS 2 액션으로 팔·집게 실행 (`--dry-run` 이면 출력만) |
+| `gz_world.py` | Gazebo 기물 추적·순간이동·생성 |
+| `chess_vision.py` | 카메라: 마커로 판 위치 보정, 칸 읽기(빈칸/흰/검), 옮긴 뒤 확인, 사람 수 인식 |
+| `make_chess.py` | 체스 월드 만들기 (판·종류별 기물 모양·ArUco 마커·1080p 카메라) |
+| `b8_22/` | 이미 만들어 둔 8x8 월드 (칸 2.2 cm, 로봇 중심~판 6.5 cm). `chess_world.sdf` 로 Gazebo 실행 |
+| `test_all.py` | ROS 없이 규칙·동작 점검 |
+| `live_view.py` | 웹캠 실시간 화면 + 마커·칸 격자·W/B/. 겹쳐 보기 (로봇 없이) |
+| `make_print.py` | 실제 인쇄용 PDF (A3 판 + 마커 + 로봇 자리, A4 기준 마커) → `chess_print.pdf` |
+| `test_vision.py` | ROS 없이 비전 점검 (시뮬 카메라와 같은 장면을 직접 그려서 시험) |
+
+## 판 배치
+- 8x8, 칸 2.2 cm (판 17.6 cm). 로봇 중심에서 판 가까운 변까지 6.5 cm (로봇 베이스 앞 끝에서 약 0.5 cm).
+- 로봇은 1행(백) 쪽 가운데. a열이 로봇 왼쪽, h열이 오른쪽.
+- 잡힌 기물 보관 자리: 판 양옆, 로봇 가까운 쪽. 백 기물은 오른쪽(h열 쪽), 흑 기물은 왼쪽(a열 쪽).
+- 7.5 cm로 띄우면 판 먼 구석에서 팔을 충분히 못 들어 올려서 6.5 cm로 정함.
+
+## 실행 (VM)
+터미널 1 — 체스 월드(판·기물·마커·카메라 포함)로 Gazebo 켜기:
+```bash
+ros2 launch open_manipulator_bringup omx_f_gazebo.launch.py world:=$HOME/chess_robot/b8_22/chess_world
+```
+(끝에 `.sdf` 는 안 붙임. 판·기물이 이미 들어 있어서 `--spawn` 필요 없음)
+
+터미널 2 — 로봇이 보이면:
+```bash
+cd ~/chess_robot
+source ~/chess_robot_venv/bin/activate
+python3 test_all.py b8_22/square_centers.json        # 12 checks passed
+python3 test_vision.py b8_22/square_centers.json     # 11 checks passed
+python3 chess_robot.py --layout b8_22/square_centers.json
+```
+시작하면 팔을 뒤로 돌리고 사진을 찍어 판 위치를 재고(보정), 시작 배치로 색을 배운 뒤 명령을 받는다.
+수를 둘 때마다 다시 찍어서 판 상태와 놓은 기물의 중심 오차를 확인한다. 인식 결과는 `vision_debug.jpg`.
+
+예전처럼 빈 월드에서 하려면 `--spawn --camera none`.
+
+## 명령 예시
+```
+e2 폰 e4로        e2에서 e4        e2e4
+나이트 f3으로      퀸 d5로 옮겨      나이트로 d5 잡아
+흑 퀸 d4로        (색을 말하면 차례 확인)
+킹사이드 캐슬링 / 짧은 캐슬링 / O-O       퀸사이드 캐슬링 / 긴 캐슬링 / O-O-O
+e7 폰 e8 퀸으로 승격
+판 / 가능한 수 / 정리 / 새 게임 / 도움말 / 종료
+확인 / 보정 / 학습 / 인식(사람이 손으로 둔 수 반영) / 클릭보정(마커가 안 보일 때 판 귀퉁이 4개 클릭)
+```
+갈 수 있는 기물이 둘 이상이면 번호로 되묻는다.
+
+## LLM 해석 (선택)
+키워드 규칙으로 못 알아들은 말("왼쪽 나이트 앞으로", "이투 이포", "킹 쪽 비숍 c4")만 LLM 에 보낸다.
+LLM 은 말을 {piece, from, to ...} 로 바꾸기만 하고, 둘 수 있는 수인지는 똑같이 체스 규칙으로 검사한다.
+LLM 이 해석한 수는 실행 전에 "이렇게 둘까요?" 로 한 번 묻는다 (`--llm-no-confirm` 으로 끌 수 있음).
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...          # Claude API (기본 모델 claude-haiku-5-5)
+# 또는 export OPENAI_API_KEY=sk-...           # OpenAI (기본 gpt-4o-mini)
+# 또는 export LLM_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen2.5:7b   # 로컬 Ollama
+python3 chess_robot.py --layout b8_22/square_centers.json
+```
+`--llm always` 면 모든 명령을 LLM 으로, `--llm off` 면 안 씀. 키가 없으면 자동으로 꺼짐.
+API 키는 코드나 깃허브에 넣지 말고 환경변수로만.
+
+## 옵션
+| 옵션 | 기본 | 설명 |
+|---|---|---|
+| `--dry-run` | | ROS 없이 계획만 출력 |
+| `--carry teleport/physics` | teleport | 시뮬에서 기물 옮기는 방식 (아래) |
+| `--jaw auto/diagonal/radial/각도` | auto | 집게 방향. auto = 칸마다 주변 기물이 낮고 먼 쪽으로 벌어지게 고름 |
+| `--grip-open`, `--grip-close` | 0.35, 0.12 | 집게 값(rad). ROBOTIS SRDF 기준 open=1.0, close=0.0 |
+| `--speed` | 0.06 | 그리퍼 끝 이동 속도 m/s |
+| `--world` | 자동 | Gazebo world 이름 |
+| `--camera auto/sim/usb/file/none` | auto | 카메라 입력. 실제 웹캠은 `--camera usb --cam-index 0` |
+| `--hfov`, `--calib` | 78, 없음 | 실제 카메라 화각 / 캘리브레이션 JSON {K, dist, size} |
+| `--no-verify` | | 수 둔 뒤 확인 생략 |
+
+## 실제 카메라만 먼저 시험 (로봇 없이)
+1. `chess_print.pdf` 1쪽을 A3 **실제 크기(100%)** 로 인쇄, 100 mm 선을 자로 확인. 2쪽(기준 마커)은 A4.
+2. 웹캠을 판 위 약 55 cm 에서 아래를 보게 고정 (사진 위쪽 = 8행).
+3. `python3 chess_robot.py --layout b8_22/square_centers.json --dry-run --camera usb --cam-index 0`
+   팔은 안 움직이고 사진으로 보정·칸 읽기. 마커를 못 찾으면 귀퉁이 4개 클릭 보정으로 넘어감.
+
+## 카메라 배치 (시뮬과 실제 같게)
+- 판 중심 바로 위 55 cm, 아래를 보게. 사진 위쪽 = 판 먼 쪽(8행), 사진 왼쪽 = a열.
+- ArUco DICT_4X4_50 마커. 마커 그림 위쪽이 판 먼 쪽을 향하게.
+  - 판 마커 id 0~3 (2.5 cm): 판 네 귀퉁이 바깥 대각선. 판 종이에 같이 인쇄 → 칸 위치 찾기
+  - 기준 마커 id 10~13 (3 cm): 로봇 기준 고정 위치에 책상에 붙임 (좌표는 `square_centers.json` 의 markers.robot)
+    → 판이 몇 mm 밀리거나 돌아가도 칸 좌표 자동 보정. 없으면 판은 설정값 위치로 봄
+- 판 색은 회청색/녹색 중간 밝기: 흰 기물과 흰 칸, 검은 기물과 검은 칸이 헷갈리지 않게.
+- 조명이 크게 바뀌면 `학습`. 천천히 바뀌는 건 확인할 때마다 자동으로 따라감.
+- 시뮬 보정 시험: `python3 make_chess.py --out b8_shift --board-shift 4,-3,1.5` 로 판을 일부러 밀어 둔 월드를 만들어 실행.
+
+## 알아 둘 한계
+- **teleport 모드:** 팔은 실제로 내려가서 집고 옮기는 동작을 다 하지만, 기물은 집게를 닫을 때 화면 밖으로 치웠다가 놓을 때 목적 칸에 나타난다. 이 Gazebo world는 물리 계산 간격이 5 ms라서 10 g짜리 작은 기물을 물리로 집으면 튀거나 미끄러질 가능성이 크기 때문. `--carry physics`로 실제 집기도 시험할 수 있다.
+- **집게 값:** `--grip-open/--grip-close` 기본값은 추정값이다. 실제 집게 폭을 재고 Gazebo에서 보면서 맞춰야 한다.
+- **관절 한계:** URDF에 ±2π로만 적혀 있어서, 실제 모터 한계는 검사하지 않는다 (도달 거리와 바닥 충돌만 검사).
+- 기물이 쓰러지거나 밀리면 `정리`를 입력하면 판 상태대로 다시 놓인다. 시뮬에서는 카메라 확인이 틀리면 자동으로 정리 후 다시 확인.
+- 비전은 기물 종류를 보지 않는다 (시작 배치 + 수 기록으로 앎). 칸마다 빈칸/흰/검만 구분.
+- 실제 카메라: 화각을 모르면 `--hfov` 추정값을 쓰는데, 렌즈 왜곡까지 맞추려면 체커보드 캘리브레이션 결과를 `--calib` 로 주는 게 정확하다.
+- 승격은 시뮬에서는 폰을 보관 자리로 옮기고 새 기물을 생성한다. 실제 로봇에서는 사람이 바꿔야 한다.
