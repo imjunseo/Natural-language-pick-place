@@ -11,11 +11,21 @@ from .feature_scenes import FEATURES, RESERVE_XY, feature_entities
 ROOT=Path(__file__).resolve().parents[1]
 
 COMPACT_WORLD = 'chess_full_board_test'
-COMPACT_SQUARE_M = .025
-COMPACT_CENTER_X_M = .125
-COMPACT_BOUNDS = (.025, .225, -.10, .10)
+# Miboard M-210 outer dimensions, with a provisional 30 mm square pitch.
+COMPACT_SQUARE_M = .030
+BOARD_LENGTH_M = .290
+BOARD_WIDTH_M = .285
+GRID_SIZE_M = 8 * COMPACT_SQUARE_M
+BOARD_NEAR_X_M = .062  # The OMX-F base mesh extends to x = 60 mm.
+GRID_NEAR_X_M = BOARD_NEAR_X_M + (BOARD_LENGTH_M - GRID_SIZE_M) / 2
+COMPACT_CENTER_X_M = GRID_NEAR_X_M + GRID_SIZE_M / 2
+COMPACT_BOUNDS = (
+    COMPACT_CENTER_X_M - BOARD_LENGTH_M / 2, COMPACT_CENTER_X_M + BOARD_LENGTH_M / 2,
+    -BOARD_WIDTH_M / 2, BOARD_WIDTH_M / 2,
+)
+DEMO_HOVER_Z_M = .095
 COMPACT_CAMERA_PARK = (.105, .17, .13)
-CAPTURE_BIN_XY = (.1125, .120)
+CAPTURE_BIN_XY = (.105, .165)
 
 
 def compact_square(square):
@@ -24,7 +34,7 @@ def compact_square(square):
         return RESERVE_XY
     file = ord(square[0]) - ord('a')
     rank = int(square[1]) - 1
-    return ((file + 1.5) * COMPACT_SQUARE_M, (rank - 3.5) * COMPACT_SQUARE_M)
+    return (GRID_NEAR_X_M + (file + .5) * COMPACT_SQUARE_M, (rank - 3.5) * COMPACT_SQUARE_M)
 
 
 def configure_compact_gui(world):
@@ -57,7 +67,7 @@ def configure_compact_gui(world):
 
 
 
-def configure_compact_board(world, mesh_dir, *, offset_grasp_neighbors=False):
+def configure_compact_board(world, mesh_dir):
     mesh_dir.mkdir(parents=True, exist_ok=True)
     for kind in PROFILES:
         write_mesh(mesh_dir / f'{kind}.obj', kind)
@@ -67,21 +77,30 @@ def configure_compact_board(world, mesh_dir, *, offset_grasp_neighbors=False):
     configure_compact_gui(world)
     board = world.find("model[@name='chessboard']")
     board.find('pose').text = f'{COMPACT_CENTER_X_M} 0 0 0 0 {math.pi / 2}'
-    scale = .20 / .28
+    scale = GRID_SIZE_M / .28
     for element in board.findall('.//box/size'):
         size = [float(value) for value in element.text.split()]
         size[:2] = [value * scale for value in size[:2]]
         element.text = ' '.join(f'{value:.6f}' for value in size)
+    support = board.find('link/collision/geometry/box/size')
+    thickness = support.text.split()[2]
+    support.text = f'{BOARD_WIDTH_M:.6f} {BOARD_LENGTH_M:.6f} {thickness}'
     for element in board.findall('.//visual/pose'):
         pose = [float(value) for value in element.text.split()]
         pose[:2] = [value * scale for value in pose[:2]]
         element.text = ' '.join(f'{value:.6f}' for value in pose)
+    # Keep the border just below the tile surfaces to avoid overlapping faces.
+    board.find('link').append(ET.fromstring(f"""
+        <visual name="m210_border">
+          <pose>0 0 .0024 0 0 0</pose>
+          <geometry><box><size>{BOARD_WIDTH_M} {BOARD_LENGTH_M} .0048</size></box></geometry>
+          <material><ambient>.29 .18 .09 1</ambient><diffuse>.37 .24 .13 1</diffuse></material>
+        </visual>
+    """))
     for model in world.findall('model'):
         name = model.get('name')
         if name.startswith(('white_', 'black_')):
             x, y = compact_square(name.rsplit('_', 1)[-1])
-            if offset_grasp_neighbors:
-                x += {'white_pawn_d2': -.003, 'white_pawn_f2': .003}.get(name, 0.)
             model.find('pose').text = f'{x:.6f} {y:.6f} 0.005 0 0 {math.pi / 2}'
             kind = name.split('_')[1]
             visual_path = mesh_dir / f'{kind}.obj'
@@ -143,8 +162,7 @@ def prepare(source, models_dir, output, grasp_test=False,contact_diagnostics=Fal
             if active:
                 active_features.add(name)
     if full_board_test:
-        configure_compact_board(world, output.parent / "compact_piece_meshes",
-                                offset_grasp_neighbors=contact_diagnostics)
+        configure_compact_board(world, output.parent / "compact_piece_meshes")
     if pawn_capture_test:
         for original, name, square in (
             ('white_pawn_e2', 'white_pawn_e4', 'e4'),

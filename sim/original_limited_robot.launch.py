@@ -31,7 +31,12 @@ def setup(context):
         mappings={'model':'omx_f','use_sim':'true','config_type':'omx_f_follower_ai'}).toxml()
     xml=bounded_original_urdf(raw,effort)
     if world_name == 'chess_full_board_test':
-        xml = with_compact_start_pose(xml)
+        # Gazebo's simulated controller should not inherit USB/IP hardware timing.
+        robot_xml = ET.fromstring(xml)
+        robot_xml.find('ros2_control').set('is_async', 'false')
+        robot_xml.find(".//plugin[@filename='gz_ros2_control-system']/parameters").text = str(
+            ROOT / 'sim/gazebo_controller_manager.yaml')
+        xml = with_compact_start_pose(ET.tostring(robot_xml, encoding='unicode'))
     output=ROOT/'runs/original_limited_robot.urdf'
     output.parent.mkdir(parents=True,exist_ok=True);output.write_text(xml)
     converted=subprocess.run(['gz','sdf','-p',str(output)],capture_output=True,text=True,timeout=15)
@@ -41,13 +46,15 @@ def setup(context):
     (ROOT/'runs/original_limited_sdf_check.txt').write_text(str(limits))
     parameters={'robot_description':ParameterValue(xml,value_type=str),'use_sim_time':True}
     robot=Node(package='robot_state_publisher',executable='robot_state_publisher',parameters=[parameters],output='screen')
+    headless = LaunchConfiguration('headless').perform(context).lower() == 'true'
+    server_only = ' -s' if headless else ''
     gazebo=IncludeLaunchDescription(PythonLaunchDescriptionSource(str(ros_gz/'launch/gz_sim.launch.py')),
-        launch_arguments={'gz_args':f'{world} -r -v 1'}.items())
+        launch_arguments={'gz_args':f'{world} -r{server_only} -v 1'}.items())
     spawn=Node(package='ros_gz_sim',executable='create',output='screen',
         arguments=['-world',world_name,'-topic','robot_description','-name','omx_f',
                    '-x','0','-y','0','-z','0','-allow_renaming','false'])
-    states=Node(package='controller_manager',executable='spawner',arguments=['joint_state_broadcaster','--switch-timeout','20'],output='screen')
-    arm=Node(package='controller_manager',executable='spawner',arguments=['arm_controller','--switch-timeout','20',
+    states=Node(package='controller_manager',executable='spawner',arguments=['joint_state_broadcaster','--switch-timeout','45','--service-call-timeout','60'],output='screen')
+    arm=Node(package='controller_manager',executable='spawner',arguments=['arm_controller','--switch-timeout','45','--service-call-timeout','60',
         '--controller-ros-args','-r /arm_controller/joint_trajectory:=/leader/joint_trajectory'],output='screen')
     clock=Node(package='ros_gz_bridge',executable='parameter_bridge',
         arguments=['/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock'],output='screen')
@@ -67,4 +74,5 @@ def generate_launch_description():
     from launch import LaunchDescription
     from launch.actions import DeclareLaunchArgument,OpaqueFunction
     return LaunchDescription([DeclareLaunchArgument('world'),
-        DeclareLaunchArgument('gripper_effort_limit'),OpaqueFunction(function=setup)])
+        DeclareLaunchArgument('gripper_effort_limit'),
+        DeclareLaunchArgument('headless',default_value='false',choices=['true','false']),OpaqueFunction(function=setup)])

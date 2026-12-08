@@ -1,4 +1,4 @@
-"""Staunton-inspired geometry for the 200 mm Gazebo test board."""
+"""Staunton-inspired geometry for the Gazebo test board."""
 
 import math
 import xml.etree.ElementTree as ET
@@ -18,7 +18,8 @@ PROFILES = {
     ),
     'knight': (
         (0, 8.4, 0), (2, 8.4, 0), (5, 6.8, 0), (8, 5, 0),
-        (13, 5.5, -1), (18, 4.8, -2), (23, 4.5, 0), (26, 4.2, 2.5),
+        (13, 5.5, -1), (18, 4.8, -2), (20, 3.9, -1),
+        (23, 5.3, 0), (26, 4.2, 2.5),
         (29, 2.9, 2), (31, 1.6, 0),
     ),
     'bishop': (

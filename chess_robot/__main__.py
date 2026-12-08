@@ -15,9 +15,9 @@ def main():
     parser.add_argument('--reference-images',action='store_true',help='합성 이미지 비전 회귀 검증 (실카메라 아님)')
     parser.add_argument('--camera-verify', action='store_true', help='물리 팔 이동 전후 가상 카메라로 폰 위치 확인')
     parser.add_argument('--two-pawn-test', action='store_true', help='백 e2e3, 흑 d4d3, 백 e3e4 연속 시험')
-    parser.add_argument('--full-board-test', action='store_true', help='20cm 전체 배치 e2e4 물리·카메라 시험')
+    parser.add_argument('--full-board-test', action='store_true', help='M-210 전체 배치 e2e4 물리·카메라 시험')
     parser.add_argument('--pawn-capture-test', action='store_true', help='전체 배치에서 e4 백 폰이 d5 흑 폰 포획')
-    parser.add_argument('--feature-test', choices=FEATURES, help='20cm 물리 기능별 시험 장면')
+    parser.add_argument('--feature-test', choices=FEATURES, help='M-210 물리 기능별 시험 장면')
     args=parser.parse_args()
     if args.feature_test and args.pawn_capture_test:
         parser.error('기능 시험과 폰 포획 시험은 각각 실행하세요.')

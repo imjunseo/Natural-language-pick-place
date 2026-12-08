@@ -63,8 +63,8 @@ class RobotWorldTests(unittest.TestCase):
                 self.assertAlmostEqual(coords[1], compact_square(square)[1])
             board = world.find("model[@name='chessboard']")
             self.assertEqual(board.findtext('link/collision/geometry/box/size'),
-                             '0.200000 0.200000 0.005000')
-            for actual, expected in zip(compact_square('a1'), (.0375, -.0875)):
+                             '0.285000 0.290000 0.005000')
+            for actual, expected in zip(compact_square('a1'), (.102, -.105)):
                 self.assertAlmostEqual(actual, expected)
             camera = world.find("model[@name='overhead_camera']")
             self.assertEqual(camera.findtext('link/sensor/update_rate'), '5')
@@ -110,7 +110,7 @@ class RobotWorldTests(unittest.TestCase):
                             edges[tuple(sorted((left, right)))] += 1
                 self.assertTrue(edges)
                 self.assertEqual(set(edges.values()), {2})
-            for square, offset in (('d2', -.003), ('f2', .003)):
+            for square, offset in (('d2', 0.), ('f2', 0.)):
                 neighbor = world.find(f"model[@name='white_pawn_{square}']")
                 x = float(neighbor.findtext('pose').split()[0])
                 self.assertAlmostEqual(x, compact_square(square)[0] + offset)

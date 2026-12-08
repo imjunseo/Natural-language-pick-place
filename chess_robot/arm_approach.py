@@ -20,10 +20,13 @@ class ArmExecutionError(TimeoutError):
 
 JOINT_TOLERANCE_RAD = .005
 TCP_TOLERANCE_M = .0007
+CAMERA_PARK_TOLERANCES = dict(wrist_tolerance_rad=.06, joint_tolerance_rad=.04,
+                              tcp_tolerance_m=.008, tool_direction_tolerance=.06)
 
 def execution_feedback(model,observed,goal,target,elapsed,planned,wall,*,
                        wrist_tolerance_rad=JOINT_TOLERANCE_RAD,
-                       joint_tolerance_rad=JOINT_TOLERANCE_RAD, tcp_tolerance_m=TCP_TOLERANCE_M):
+                       joint_tolerance_rad=JOINT_TOLERANCE_RAD, tcp_tolerance_m=TCP_TOLERANCE_M,
+                       tool_direction_tolerance=.015):
     observed=np.asarray(observed,dtype=float);goal=np.asarray(goal,dtype=float)
     target=np.asarray(target,dtype=float);tcp=model.forward(observed)
     joint_errors=np.abs(observed-goal)
@@ -39,7 +42,7 @@ def execution_feedback(model,observed,goal,target,elapsed,planned,wall,*,
             'planned_sim_s':planned,'elapsed_wall_s':wall,
             'criteria':{'planned_time_complete':elapsed>=planned,'joint_error_ok':bool(np.max(joint_errors[:-1])<joint_tolerance_rad
                                               and joint_errors[-1]<wrist_tolerance_rad),
-                        'tcp_error_ok':tcp_error<tcp_tolerance_m,'tool_direction_ok':direction_error<.015}}
+                        'tcp_error_ok':tcp_error<tcp_tolerance_m,'tool_direction_ok':direction_error<tool_direction_tolerance}}
 
 def make_plan(model,target,start,terminal_zone=None,*,tool_yaw=None,min_seconds=8.,max_joint_speed=.25,board_bounds=None):
     start=np.asarray(start,dtype=float)
@@ -159,7 +162,7 @@ class Simulator:
         return msg
     def execute(self,plan,model,*,monitor=None,wrist_tolerance_rad=JOINT_TOLERANCE_RAD,
                 joint_tolerance_rad=JOINT_TOLERANCE_RAD,tcp_tolerance_m=TCP_TOLERANCE_M,
-                correction_board_bounds=None, track_sim_progress=False):
+                correction_board_bounds=None, track_sim_progress=False, tool_direction_tolerance=.015):
         goal=np.array(plan['target_rad']);target=np.array(plan['target_xyz_m'])
         sim_start=self.node.get_clock().now().nanoseconds/1e9
         self.pub.publish(self.message(goal,plan['duration_sim_s'],self.sample,waypoints=plan.get('waypoints')))
@@ -189,7 +192,8 @@ class Simulator:
                 feedback=execution_feedback(model,self.sample,goal,target,elapsed,
                     planned,time.monotonic()-wall_start,
                     wrist_tolerance_rad=wrist_tolerance_rad,
-                    joint_tolerance_rad=joint_tolerance_rad,tcp_tolerance_m=tcp_tolerance_m)
+                    joint_tolerance_rad=joint_tolerance_rad,tcp_tolerance_m=tcp_tolerance_m,
+                    tool_direction_tolerance=tool_direction_tolerance)
                 if elapsed > sim_deadline:
                     break
                 stable=stable+1 if all(feedback['criteria'].values()) else 0
@@ -219,7 +223,8 @@ class Simulator:
             feedback=execution_feedback(model,self.sample,goal,target,
                 elapsed,planned,time.monotonic()-wall_start,
                 wrist_tolerance_rad=wrist_tolerance_rad,
-                joint_tolerance_rad=joint_tolerance_rad,tcp_tolerance_m=tcp_tolerance_m)
+                joint_tolerance_rad=joint_tolerance_rad,tcp_tolerance_m=tcp_tolerance_m,
+                    tool_direction_tolerance=tool_direction_tolerance)
             feedback['correction_sent']=correction_count > 0
             feedback['correction_count']=correction_count
             if track_sim_progress and elapsed <= sim_deadline:
@@ -238,7 +243,7 @@ def main():
     p.add_argument('--square',default='e2')
     p.add_argument('--height',type=float,default=.12,help='월드 기준 TCP 높이(m); hover는 0.10~0.20만 허용')
     p.add_argument('--camera-park', action='store_true', help='전체 배치의 카메라 촬영 자세')
-    p.add_argument('--full-board-test', action='store_true', help='20×20cm 전체 배치 위 접근 시험')
+    p.add_argument('--full-board-test', action='store_true', help='M-210 전체 배치 위 접근 시험')
     p.add_argument('--execute',action='store_true',help='실행 중 Gazebo 모델 확인 후 관절 명령 전송')
     args=p.parse_args()
     sim=None
@@ -260,7 +265,7 @@ def main():
                 plan_options.update(tool_yaw=None, min_seconds=.9, max_joint_speed=1.55)
             if args.execute:
                 topics = subprocess.run(['gz', 'topic', '-l'], check=True, capture_output=True,
-                                        text=True, timeout=8).stdout
+                                        text=True, timeout=15).stdout
                 worlds = set(re.findall(r'^/world/([^/]+)/stats$', topics, re.MULTILINE))
                 if worlds != {COMPACT_WORLD}:
                     raise RuntimeError('Gazebo에서 --full-board-test 장면 하나를 실행하세요.')
@@ -276,7 +281,13 @@ def main():
         print('이동 시간(시뮬레이션 초):',round(plan['duration_sim_s'],1))
         print('접근 위치만 검사하며 말 파지 및 메시 충돌 검사는 아직 수행하지 않습니다.')
         if sim:
-            plan['feedback']=sim.execute(plan,model)
+            if args.full_board_test and args.camera_park:
+                plan['stage'] = 'camera_park'
+                plan['feedback'] = sim.execute(
+                    plan, model, **CAMERA_PARK_TOLERANCES,
+                    correction_board_bounds=COMPACT_BOUNDS, track_sim_progress=True)
+            else:
+                plan['feedback'] = sim.execute(plan, model)
             plan['status']='feedback-verified'
             print('팔 끝 도착 확인:',plan['feedback']['observed_tcp_xyz_m'])
             out.write_text(json.dumps(plan,indent=2),encoding='utf-8')

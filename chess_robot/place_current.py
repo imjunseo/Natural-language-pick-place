@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from .arm_approach import ROOT, ArmExecutionError, Simulator, make_plan, straight_line_plan
+from .arm_approach import CAMERA_PARK_TOLERANCES, ROOT, ArmExecutionError, Simulator, make_plan, straight_line_plan
 from .arm_kinematics import ArmModel
 from .carry_current import TransportMonitor, destination_square_status, squares
 from .carry_geometry import pawn_lowest_z, tallest_piece_top
@@ -125,8 +125,8 @@ def main():
                 park_plan['stage'] = 'place_camera_clear'
                 # The parked view is checked by the camera after the placement.
                 result['camera_clear'] = sim.execute(
-                    park_plan, model, wrist_tolerance_rad=.06, joint_tolerance_rad=.03,
-                    tcp_tolerance_m=.005, correction_board_bounds=bounds, track_sim_progress=True)
+                    park_plan, model, **CAMERA_PARK_TOLERANCES,
+                    correction_board_bounds=bounds, track_sim_progress=True)
             else:
                 result['camera_clear'] = sim.execute(park_plan, model)
         result['final'] = verify_placement(sim, tracker, board_z, 0. if args.quick_checks else 3., square, full_board=args.full_board_test)

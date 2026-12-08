@@ -129,6 +129,8 @@ class GazeboArmBackend:
         black_move = entity == 'black_pawn_d4'
         if self.full_board_test:
             from .camera_vision import compact_board_scores, verify_compact_move_camera
+            from .demo_reach import check_demo_transfers
+            check_demo_transfers(transfers, ROOT / 'runs/original_limited_robot.urdf')
             park = subprocess.run(
                 [sys.executable, '-m', 'chess_robot.arm_approach', '--full-board-test', '--camera-park',
                  '--urdf', 'runs/original_limited_robot.urdf', '--execute'], cwd=ROOT)

@@ -77,9 +77,9 @@ def capture_ros(topic, timeout):
         node.destroy_subscription(sub); node.destroy_node(); rclpy.shutdown()
 
 def compact_board_scores(topic='/chess/camera'):
-    frame = capture_ros(topic, 8.)
+    frame = capture_ros(topic, 20.)
     if frame.shape[:2] != (640, 640):
-        raise ValueError('20cm 전체 배치의 카메라 검증에는 640x640 영상이 필요합니다.')
+        raise ValueError('M-210 전체 배치의 카메라 검증에는 640x640 영상이 필요합니다.')
     _, scores, _ = analyze(frame, SAMPLE_CORNERS)
     return scores
 

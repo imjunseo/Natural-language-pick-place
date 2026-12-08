@@ -61,6 +61,8 @@ def transport_targets(start_tcp, destination, segments=2):
 
 
 class TransportMonitor:
+    MAX_FEEDBACK_AGE_SIM_S = .25
+
     def __init__(self, sim, model, tracker, pose, tcp, obstacle_top, *, clearance_margin=.01):
         self.sim = sim
         self.model = model
@@ -74,12 +76,15 @@ class TransportMonitor:
     def __call__(self):
         tracker = self.tracker
         now = self.sim.node.get_clock().now().nanoseconds / 1e9
-        if (tracker.error or tracker.contacts.error or
-                not 0 <= now - tracker.pose_received_sim_s <= .15):
-            raise RuntimeError('운반 중 최신 폰 위치 또는 접촉 기록을 확인하지 못했습니다.')
+        pose_age = now - tracker.pose_received_sim_s
+        if tracker.error or tracker.contacts.error or not 0 <= pose_age <= self.MAX_FEEDBACK_AGE_SIM_S:
+            raise RuntimeError(f'이동 중 최신 기물 위치 또는 접촉 기록을 확인하지 못했습니다 ({pose_age:.3f}초).')
         frame = tracker.contacts.latest
-        if frame is None or not 0 <= now - frame['received_sim_s'] <= .15:
-            raise RuntimeError('운반 중 최신 접촉 데이터를 받지 못했습니다.')
+        if frame is None:
+            raise RuntimeError('이동 중 접촉 데이터를 받지 못했습니다.')
+        contact_age = now - frame['received_sim_s']
+        if not 0 <= contact_age <= self.MAX_FEEDBACK_AGE_SIM_S:
+            raise RuntimeError(f'이동 중 최신 접촉 데이터를 받지 못했습니다 ({contact_age:.3f}초).')
         kinds = {pair['kind'] for pair in frame['pairs'] if pair['pawn_body'] is not None}
         if 'other' in kinds:
             raise RuntimeError('이동 중 폰이 주변 물체에 접촉했습니다.')

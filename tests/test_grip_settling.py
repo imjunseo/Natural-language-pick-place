@@ -49,6 +49,21 @@ class GripSettlingTests(unittest.TestCase):
         pairs[1]['normals_world'] = [[.994, 0., .11]]
         self.assertEqual(pawn_side_contact_fingers(pairs, grip_under_head=True), set())
 
+    def test_airborne_pawn_counts_shallow_neck_contact_below_the_head(self):
+        pairs = [
+            {'kind': 'finger1', 'pawn_body': 1, 'normals_world': [[.997, 0., -.083]],
+             'positions_world_m': [[.217, -.075, .024]], 'body1_forces_N': [[2.47, 0., .04]]},
+            {'kind': 'finger2', 'pawn_body': 1, 'normals_world': [[-.997, 0., -.083]],
+             'positions_world_m': [[.227, -.075, .024]], 'body1_forces_N': [[-2.47, 0., .06]]},
+        ]
+        self.assertEqual(pawn_side_contact_fingers(pairs, grip_under_head=True), set())
+        self.assertEqual(pawn_side_contact_fingers(
+            pairs, grip_under_head=True, pawn_airborne=True, max_contact_z=.029),
+            {'finger1', 'finger2'})
+        pairs[1]['normals_world'] = [[0., 0., -1.]]
+        self.assertEqual(pawn_side_contact_fingers(
+            pairs, grip_under_head=True, pawn_airborne=True, max_contact_z=.029), {'finger1'})
+
     def test_quick_close_requires_contact_and_three_stable_samples(self):
         settling = GripSettler(.10, False, minimum_seconds=1.)
         for seq in range(1, 4):

@@ -91,10 +91,12 @@ python -m chess_robot --backend gazebo-arm --two-pawn-test --camera-verify \
 
 앞선 수의 내려놓기가 확인된 뒤 같은 장면에서 다음 수를 시작한다. 세 번째 수는 처음 e2에서 출발한 흰 폰을 e3에서 다시 집는다. 세 수 모두 Gazebo 접촉과 위치를 검증한다. 카메라 검증을 켜면 백 폰의 위치도 확인하고, 흑 차례에는 팔을 같은 위치로 물린 전후 영상에서 d4의 어두운 픽셀 감소와 d3의 증가를 함께 확인한다. 영상 검증에 실패한 수는 논리 보드에 반영하지 않는다.
 
-## 20×20cm 전체 배치 접근 시험
+## M-210 전체 배치 접근 시험
 
-팔 베이스 기준점에서 격자까지 25mm를 두고 a파일 옆 중앙에 팔을 놓는다.
-격자는 25mm 칸 64개이며, 20cm 휴대용 세트의 공개 치수를 참고해 폰은 높이 25mm·밑면 지름 15mm, 킹은 높이 40mm·밑면 지름 18mm로 모델링했다. 여섯 종류의 기물은 각각 표시와 충돌에 같은 삼각형 메시를 사용한다. 이 시험에서 기물은 고정한다.
+[미보드 M-210](https://miboard.co.kr/shop/view/yrygqzhgkawr)의 외곽은 290 × 285mm다. 격자는 한 칸 30mm, 전체 240 × 240mm로 가정한다. 로봇은 a파일 쪽 중앙에 놓고, 베이스 기준점에서 보드 외곽까지 62mm를 둔다. 기물의 충돌 메시와 질량은 시뮬레이션 값을 사용한다.
+
+데모에서는 a~e파일에서 수를 고른다. f~h파일은 표준 95mm 접근 자세 기준으로 범위 밖이다. 체스 규칙 검사는 64칸 모두에 적용하며 데모 경로 검사는 Gazebo의 물리 이동에만 적용한다. 로봇 모델을 생성한 후 `python -m chess_robot.demo_reach`로 칸별 도달 범위를 다시 계산할 수 있다.
+
 탑뷰 카메라와 ROS 영상 브리지는 장면과 함께 시작한다. Gazebo 화면은 체스판을 가까이 보여주는 시점으로 열고, 팔은 탑뷰를 가리지 않는 촬영 자세에서 시작한다.
 
 ```bash
@@ -109,16 +111,16 @@ cd ~/chess_robot_junseo
 source /opt/ros/jazzy/setup.bash
 source ~/omx_ws/install/setup.bash
 source ~/chess_robot_venv/bin/activate
-python -m chess_robot.arm_approach --full-board-test --urdf runs/original_limited_robot.urdf --square h8 --execute
+python -m chess_robot.arm_approach --full-board-test --urdf runs/original_limited_robot.urdf --square d4 --execute
 ```
 
 `--square`로 접근할 칸을 바꿀 수 있다. `--execute`를 빼면 경로 계산만 수행한다.
 이 단계는 전체 배치 위에서 팔이 접근하는 시험이다. 기물 파지와 메시 충돌 검증은 별도 단계다.
 
-## 20×20cm 전체 배치에서 e2 → e4
+## M-210 전체 배치에서 e2 → e4
 
 기물 32개를 초기 배치로 두고 e2 백 폰을 동적 모델로 설정한다.
-다른 기물은 고정 충돌체다. 물리 접촉 시험에서 d2와 f2 백 폰을 각각 자기 칸 안에서 e2 반대 방향으로 3mm 옮겨 그리퍼 공간을 확보한다. e2에서는 손가락 닫힘 축을 판의 파일 방향에 맞추고 0.16rad로 연 채 팔 끝 높이 26mm까지 수직 접근한다. 손가락이 폰 윗면에 닿거나 열린 목표에서 크게 벗어나면 닫기 전에 중단한다. 닫기 목표는 0.08rad다. 윗면 누름 또는 주변 물체 접촉을 감지하면 중단한다. 양쪽 손가락에서 폰 윗면보다 2mm 이상 아래의 옆면 접촉을 확인한 뒤 바로 5mm 시험 상승을 수행한다. 파지 중 대상 폰과 주변 물체의 접촉이 확인되면 해당 충돌체 이름을 기록하고 중단한다. 팔 전체의 메시 간섭 검증은 별도로 필요하다.
+다른 기물은 자기 칸 중심의 고정 충돌체다. e2에서 그리퍼를 0.16rad로 열고 22mm 높이로 내려와 닫기 목표 0.065rad를 보낸다. 손가락 접촉과 대상 기물 상승을 확인한 뒤 수평 운반한다.
 
 ```bash
 cd ~/chess_robot_junseo
@@ -139,3 +141,20 @@ python -m chess_robot --backend gazebo-arm --full-board-test --command 'e2 폰�
 접촉·위치·영상 검사가 통과해야 논리 보드를 갱신한다. 이 시험은 초기 배치에서 e2 → e4 한 수를 지원한다.
 
 전체 배치 통합 실행은 파지 성공 후 TCP를 90mm로 올린 뒤 수평 운반을 시작한다. 실제 폰 하단이 가장 높은 기물보다 10mm 이상 높은지 확인한다.
+
+## 다른 M-210 데모 수
+
+각 장면은 새 Gazebo에서 시작한다. 특수 수와 기물별 시험은 `bash sim/start_robot.sh --feature-test 이름`으로 장면을 열고, 이동 명령에 같은 `--feature-test 이름`을 붙인다. GUI 없이 물리와 카메라를 검증할 때는 Gazebo 실행 명령에 `--headless`를 추가한다.
+
+| 장면 | 명령 |
+| --- | --- |
+| `rook` | `Rd5` |
+| `knight` | `Ne6` |
+| `bishop` | `Be5` |
+| `queen` | `Qd5` |
+| `king` | `Kd5` |
+| `castle` | `O-O-O` |
+| `en-passant` | `exd6` |
+| `promote-queen`, `promote-rook`, `promote-bishop`, `promote-knight` | 각각 `e8=Q`, `e8=R`, `e8=B`, `e8=N` |
+
+일반 잡기는 두 명령에서 모두 `--pawn-capture-test`를 사용하고 `exd5`를 입력한다. 먼저 흑 폰을 수거 트레이로 옮긴 뒤 백 폰을 d5에 놓는다.

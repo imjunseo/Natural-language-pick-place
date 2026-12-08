@@ -10,7 +10,7 @@ PIECE_TRIALS = {
 }
 PROMOTIONS = {'queen': 'q', 'rook': 'r', 'bishop': 'b', 'knight': 'n'}
 FEATURES = (*PIECE_TRIALS, 'castle', 'en-passant', *(f'promote-{kind}' for kind in PROMOTIONS))
-RESERVE_XY = (.1625, .120)
+RESERVE_XY = (.155, .165)
 
 
 def feature_trial(feature):
@@ -61,6 +61,7 @@ def execute_feature(feature, plan, root):
     import chess
     from .camera_vision import compact_board_scores
     from .core import CommandError, Session
+    from .demo_reach import check_demo_transfers, lift_height
 
     fen, uci = feature_trial(feature)
     if plan != Session(fen).plan(uci):
@@ -94,6 +95,7 @@ def execute_feature(feature, plan, root):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise CommandError('이미 다른 로봇팔 이동을 실행 중입니다.') from None
+        check_demo_transfers(transfers, root / 'runs/original_limited_robot.urdf')
         common = ('--full-board-test', '--quick-checks')
         run('arm_approach', '--full-board-test', '--camera-park',
             '--urdf', 'runs/original_limited_robot.urdf', '--execute')
@@ -101,12 +103,11 @@ def execute_feature(feature, plan, root):
         for index, action in enumerate(transfers, start=1):
             entity, source, destination = (action[k] for k in ('entity', 'from', 'to'))
             print(f'{index}/{len(transfers)} {entity} {source} → {destination}', flush=True)
-            king = entity.split('_')[1] == 'king'
-            lift_height = '0.095' if king else '0.09'
+            kind = entity.split('_')[1]
             run('grasp_probe', *common, '--source', source, '--entity', entity, '--execute',
                 '--contact-diagnostics', '--approach-min-seconds', '1.5',
-                '--lift-min-seconds', '2', '--stop-height', lift_height)
-            transport_speed = '4' if king or feature.startswith('promote-') else '6'
+                '--lift-min-seconds', '2', '--stop-height', str(lift_height(kind)))
+            transport_speed = '4' if kind != 'pawn' or feature.startswith('promote-') else '6'
             run('carry_current', *common, '--entity', entity, '--from-square', source,
                 '--to-square', destination, '--segments', '1', '--speed-mm-s', transport_speed)
             camera_clear = ('--camera-clear',) if index == len(transfers) else ()
