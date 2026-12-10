@@ -26,6 +26,24 @@
 | `plane_vision.py` | 실물 판 비전: 빈 판 사진과 비교해 칸 상태 판정, 귀퉁이 8점(접이식 판 반쪽별) 보정, 조명 변화 보정 |
 | `wood30/` | 실물 판 설정. `board_pose.json`, `camera_pose.json`, `vision_calib.json`, `empty_board.png`는 각 로봇·카메라에서 만들어지는 파일이라 저장소에 올리지 않음 |
 
+## 팀원이 처음 쓸 때
+
+1. 환경: [`docs/TEAM_ENVIRONMENT.md`](../docs/TEAM_ENVIRONMENT.md) 대로 Ubuntu 24.04 + ROS 2 Jazzy + `~/chess_robot_venv`(python-chess) 준비.
+   실물 로봇까지 쓰려면 추가로 확인:
+   ```bash
+   ros2 pkg prefix open_manipulator_bringup        # ROBOTIS OMX 패키지 (없으면 ROBOTIS open_manipulator jazzy 설치 필요)
+   python3 -c "import dynamixel_sdk; print('ok')"  # 없으면: sudo apt install ros-jazzy-dynamixel-sdk
+   ```
+2. 코드 받기 (저장소 문서 8번과 같은 위치):
+   ```bash
+   cd ~/projects && git clone https://github.com/imjunseo/Natural-language-pick-place.git   # 이미 있으면: git pull --ff-only
+   ln -sfn ~/projects/Natural-language-pick-place/chess_robot ~/chess_robot                 # 아래 명령들이 ~/chess_robot 기준이라 바로가기
+   cd ~/chess_robot && source ~/chess_robot_venv/bin/activate
+   python3 test_all.py b8_22/square_centers.json      # 13 checks passed 가 나오면 준비 끝
+   ```
+3. 시뮬레이션만: 아래 "실행 (VM)". 실물 판: 맨 아래 "실물 나무판".
+   **실물은 로봇·카메라마다 보정이 필요**: `teach_board.py`로 판 위치(+ `--grave-only`로 잡힌 기물 자리), 체스 프로그램 첫 실행 때 카메라 보정(빈 판 + 귀퉁이 8점). 이 결과 파일들은 저장소에 올리지 않음.
+
 ## 판 배치
 - 8x8, 칸 2.2 cm (판 17.6 cm). 로봇 중심에서 판 가까운 변까지 6.5 cm (로봇 베이스 앞 끝에서 약 0.5 cm).
 - 로봇은 1행(백) 쪽 가운데. a열이 로봇 왼쪽, h열이 오른쪽.
@@ -43,8 +61,8 @@ ros2 launch open_manipulator_bringup omx_f_gazebo.launch.py world:=$HOME/chess_r
 ```bash
 cd ~/chess_robot
 source ~/chess_robot_venv/bin/activate
-python3 test_all.py b8_22/square_centers.json        # 12 checks passed
-python3 test_vision.py b8_22/square_centers.json     # 11 checks passed
+python3 test_all.py b8_22/square_centers.json        # 13 checks passed
+python3 test_vision.py b8_22/square_centers.json     # 12 checks passed
 python3 chess_robot.py --layout b8_22/square_centers.json
 ```
 시작하면 팔을 뒤로 돌리고 사진을 찍어 판 위치를 재고(보정), 시작 배치로 색을 배운 뒤 명령을 받는다.
