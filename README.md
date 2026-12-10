@@ -34,6 +34,13 @@
 
 기본 브랜치에는 설계 개요가 있습니다. 구현이 추가되면 시뮬레이션 실행 절차와 예제 입력을 기록할 예정입니다.
 
+## 구현: 자연어 체스 로봇 (`chess_robot/`)
+
+응용 시나리오로 정한 체스 로봇 구현입니다. 한국어 명령 → 규칙 판정(python-chess) → 카메라 확인 → OMX-F 팔 동작.
+
+- 코드와 실행 방법: [`chess_robot/README.md`](chess_robot/README.md) (Gazebo 시뮬레이션 + 실물 나무판)
+- 2026-12-10 실물 로봇 작업 기록 (문제 → 원인 → 해결): [`docs/2026-12-10_실물_체스로봇_작업기록.md`](docs/2026-12-10_실물_체스로봇_작업기록.md)
+
 ## Documentation
 
 프로젝트 제안서, 개발 일정, 역할 분담은 [GitHub Wiki](https://github.com/imjunseo/Natural-language-pick-place/wiki)에서 관리합니다.

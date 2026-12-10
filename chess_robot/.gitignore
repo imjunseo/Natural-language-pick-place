@@ -1,0 +1,14 @@
+# 카메라 테스트로 생기는 사진
+*.jpg
+snapshot_*
+cam*.jpg
+vision_debug.jpg
+# 비밀 키는 절대 올리지 않기
+.env
+*.key
+
+# 로봇·카메라마다 다른 보정 결과 (각자 teach_board.py / 카메라 보정으로 만듦)
+wood30/board_pose.json
+wood30/camera_pose.json
+wood30/vision_calib.json
+wood30/empty_board.png
