@@ -1,0 +1,29 @@
+﻿group,position,text,expected,baseline,project
+two_squares,start,e2e4,move:e2e4,move:e2e4,move:e2e4
+two_squares,start,d2 d4,move:d2d4,move:d2d4,move:d2d4
+two_squares,start,g1에서 f3,move:g1f3,move:g1f3,move:g1f3
+two_squares,start,b1의 기사 c3으로,move:b1c3,move:b1c3,move:b1c3
+two_squares,start,h2 폰을 h4로,move:h2h4,move:h2h4,move:h2h4
+two_squares,start,g2 폰 g3으로 옮겨줘,move:g2g3,move:g2g3,move:g2g3
+two_squares,capture,f6에서 e4를 잡아,move:f6e4,move:f6e4,move:f6e4
+two_squares,castle,e1 g1,move:e1g1,move:e1g1,move:e1g1
+natural,start,흰색 폰 e4로 옮겨줘,move:e2e4,reject,move:e2e4
+natural,start,기사 c3으로,move:b1c3,reject,move:b1c3
+clarify,start,f3으로 이동,"ask:f2f3,g1f3",reject,"ask:f2f3,g1f3"
+natural,start,병사 a4로,move:a2a4,reject,move:a2a4
+natural,capture,흑 나이트로 흰 폰 잡아,move:f6e4,reject,move:f6e4
+natural,capture,흰 폰을 나이트로 잡아,move:f6e4,reject,reject
+natural,castle,킹사이드 캐슬링 해줘,move:e1g1,reject,move:e1g1
+natural,promotion,a8에서 퀸으로 승격,move:a7a8q,reject,move:a7a8q
+reject,start,e2 e5,reject,reject,reject
+reject,start,e3 e4,reject,reject,reject
+reject,start,c1 h6,reject,reject,reject
+reject,start,흑 나이트 g1 f3,reject,move:g1f3,reject
+reject,start,흰 비숍 g1 f3,reject,move:g1f3,reject
+reject,start,나이트 a8으로 가,reject,reject,reject
+reject,start,검은색 폰 e5,reject,reject,reject
+reject,start,저기 있는 말 옮겨줘,reject,reject,reject
+clarify,two_knights,나이트 d2로,"ask:b1d2,f1d2",reject,"ask:b1d2,f1d2"
+clarify,two_bishops,비숍 e3으로 옮겨,"ask:c1e3,g5e3",reject,"ask:c1e3,g5e3"
+clarify,castle,캐슬링 해줘,ask:castle_direction,reject,ask:castle_direction
+clarify,promotion,a7 a8,"ask:a7a8b,a7a8n,a7a8q,a7a8r","ask:a7a8b,a7a8n,a7a8q,a7a8r","ask:a7a8b,a7a8n,a7a8q,a7a8r"

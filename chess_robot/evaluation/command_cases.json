@@ -1,0 +1,180 @@
+{
+  "positions": {
+    "start": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "capture": "rnbqkb1r/pppp1ppp/5n2/4p3/4P3/5N2/PPPPBPPP/RNBQK2R b KQkq - 3 3",
+    "castle": "rnbqkb1r/pppp1ppp/8/4p3/4n3/5N2/PPPPBPPP/RNBQK2R w KQkq - 0 4",
+    "two_knights": "4k3/8/8/8/8/8/8/1N2KN2 w - - 0 1",
+    "two_bishops": "4k3/p7/8/6B1/8/8/8/2B1K3 w - - 0 1",
+    "promotion": "4k3/P7/8/8/8/8/8/4K3 w - - 0 1"
+  },
+  "cases": [
+    {
+      "group": "two_squares",
+      "position": "start",
+      "text": "e2e4",
+      "expected": "move:e2e4"
+    },
+    {
+      "group": "two_squares",
+      "position": "start",
+      "text": "d2 d4",
+      "expected": "move:d2d4"
+    },
+    {
+      "group": "two_squares",
+      "position": "start",
+      "text": "g1에서 f3",
+      "expected": "move:g1f3"
+    },
+    {
+      "group": "two_squares",
+      "position": "start",
+      "text": "b1의 기사 c3으로",
+      "expected": "move:b1c3"
+    },
+    {
+      "group": "two_squares",
+      "position": "start",
+      "text": "h2 폰을 h4로",
+      "expected": "move:h2h4"
+    },
+    {
+      "group": "two_squares",
+      "position": "start",
+      "text": "g2 폰 g3으로 옮겨줘",
+      "expected": "move:g2g3"
+    },
+    {
+      "group": "two_squares",
+      "position": "capture",
+      "text": "f6에서 e4를 잡아",
+      "expected": "move:f6e4"
+    },
+    {
+      "group": "two_squares",
+      "position": "castle",
+      "text": "e1 g1",
+      "expected": "move:e1g1"
+    },
+    {
+      "group": "natural",
+      "position": "start",
+      "text": "흰색 폰 e4로 옮겨줘",
+      "expected": "move:e2e4"
+    },
+    {
+      "group": "natural",
+      "position": "start",
+      "text": "기사 c3으로",
+      "expected": "move:b1c3"
+    },
+    {
+      "group": "clarify",
+      "position": "start",
+      "text": "f3으로 이동",
+      "expected": "ask:f2f3,g1f3"
+    },
+    {
+      "group": "natural",
+      "position": "start",
+      "text": "병사 a4로",
+      "expected": "move:a2a4"
+    },
+    {
+      "group": "natural",
+      "position": "capture",
+      "text": "흑 나이트로 흰 폰 잡아",
+      "expected": "move:f6e4"
+    },
+    {
+      "group": "natural",
+      "position": "capture",
+      "text": "흰 폰을 나이트로 잡아",
+      "expected": "move:f6e4"
+    },
+    {
+      "group": "natural",
+      "position": "castle",
+      "text": "킹사이드 캐슬링 해줘",
+      "expected": "move:e1g1"
+    },
+    {
+      "group": "natural",
+      "position": "promotion",
+      "text": "a8에서 퀸으로 승격",
+      "expected": "move:a7a8q"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "e2 e5",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "e3 e4",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "c1 h6",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "흑 나이트 g1 f3",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "흰 비숍 g1 f3",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "나이트 a8으로 가",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "검은색 폰 e5",
+      "expected": "reject"
+    },
+    {
+      "group": "reject",
+      "position": "start",
+      "text": "저기 있는 말 옮겨줘",
+      "expected": "reject"
+    },
+    {
+      "group": "clarify",
+      "position": "two_knights",
+      "text": "나이트 d2로",
+      "expected": "ask:b1d2,f1d2"
+    },
+    {
+      "group": "clarify",
+      "position": "two_bishops",
+      "text": "비숍 e3으로 옮겨",
+      "expected": "ask:c1e3,g5e3"
+    },
+    {
+      "group": "clarify",
+      "position": "castle",
+      "text": "캐슬링 해줘",
+      "expected": "ask:castle_direction"
+    },
+    {
+      "group": "clarify",
+      "position": "promotion",
+      "text": "a7 a8",
+      "expected": "ask:a7a8b,a7a8n,a7a8q,a7a8r"
+    }
+  ]
+}
