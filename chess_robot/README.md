@@ -1,6 +1,6 @@
 # 자연어 체스 로봇 (OMX-F, Gazebo + 실물)
 
-한국어 명령으로 체스 기물을 집어 옮기는 프로그램. 규칙에 안 맞는 수는 이유를 알려 주고 다시 입력받는다.
+터미널에 입력한 한국어 텍스트 명령으로 체스 기물을 집어 옮기는 프로그램. 규칙에 안 맞는 수는 이유를 알려 주고 다시 입력받는다.
 체크 상태에서는 체크를 벗어나는 수만 받는다.
 
 ## 파일
@@ -8,7 +8,7 @@
 |---|---|
 | `chess_robot.py` | 실행 파일 (명령 입력 → 해석 → 규칙 판정 → 팔 동작) |
 | `chess_parser.py` | 한국어 명령 해석 (키워드 규칙, 인터넷 필요 없음) |
-| `llm_parser.py` | 키워드로 못 알아들은 말을 LLM 으로 해석 (Claude API / OpenAI 호환 / 로컬 Ollama) |
+| `llm_parser.py` | 키워드 해석에 실패한 텍스트를 선택적으로 처리 (Anthropic API / OpenAI 호환 / 로컬 Ollama) |
 | `chess_rules.py` | 체스 규칙(python-chess), 잡기·캐슬링·앙파상·승격 동작 순서 |
 | `omx_ik.py` | OMX-F 역기구학 (ROBOTIS URDF 치수 기준) |
 | `motion.py` | 칸 좌표 → 팔 경로 (수직으로 내리고 올리기, 기물 위로 지나가기) |
@@ -87,7 +87,7 @@ e7 폰 e8 퀸으로 승격
 LLM 은 말을 {piece, from, to ...} 로 바꾸기만 하고, 둘 수 있는 수인지는 똑같이 체스 규칙으로 검사한다.
 LLM 이 해석한 수는 실행 전에 "이렇게 둘까요?" 로 한 번 묻는다 (`--llm-no-confirm` 으로 끌 수 있음).
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...          # Claude API (기본 모델 claude-haiku-5-5)
+export ANTHROPIC_API_KEY=sk-ant-...          # Anthropic API
 # 또는 export OPENAI_API_KEY=sk-...           # OpenAI (기본 gpt-4o-mini)
 # 또는 export LLM_BASE_URL=http://localhost:11434/v1 LLM_MODEL=qwen2.5:7b   # 로컬 Ollama
 python3 chess_robot.py --layout b8_22/square_centers.json
@@ -159,7 +159,7 @@ API 키는 코드나 깃허브에 넣지 말고 환경변수로만.
 (편하게: `alias chess='cd ~/chess_robot && source ~/chess_robot_venv/bin/activate && python3 chess_robot.py --layout wood30/square_centers.json --no-gz --camera none'` 후 `chess --camera usb --cam-index 0`)
 - **카메라 보정(처음 한 번):** 빈 판 찍기 → 귀퉁이 8점 클릭 `a1 → h1 → h4 → a4 → a5 → h5 → h8 → a8` (h4/a4/h5/a5는 판이 접히는 선) → 시작 배치 찍기. 다음부터는 엔터.
 - 켤 때 판을 **시작 배치**로 두면 흰/검 밝기 기준을 자동으로 다시 배움
-- 수마다: 옮기기 전 출발·도착 칸 확인 → 팔 동작 → 옮긴 뒤 확인(`r` 다시 찍기 / `u` 이 수 취소 / 엔터 무시)
+- 수마다 이동 전 출발·도착 칸을 확인한다. 예상 상태와 다르면 기본 동작은 정지이며, 사용자가 명시적으로 승인하면 진행한다. 이동 후 불일치 시 `r`로 재촬영, `u`로 수 기록 취소, 엔터로 계속 진행한다. 취소 시 실제 기물은 사람이 원위치시킨다.
 - 닿지 않는 칸(지금 배치에서 a~c열 등)이 들어가는 수는 거절. 시작할 때 닿는 칸 지도 출력, `닿는 칸`으로 다시 보기
 - 잡힌 기물: 가르친 책상 위 자리에 4 cm 간격으로 로봇이 놓음 (못 가면 사람이 치우라고 안내)
 - 기본값(`wood30/square_centers.json`): 집게 벌림 0.45, 닫음 0.0, 집는 높이 기준점 −6 mm, 집게 여닫는 시간 1초(`--grip-time`)
