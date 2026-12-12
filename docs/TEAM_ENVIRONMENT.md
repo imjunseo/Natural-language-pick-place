@@ -163,14 +163,14 @@ git pull --ff-only
 - [x] PC의 ROS·OpenCV·chess import 확인
 - [x] PC의 Gazebo 버전·ros_gz 설치 확인
 - [ ] 모든 팀원의 기본 환경 및 Gazebo GUI 검증
-- [ ] OMX-AI의 정확한 모델·공식 소스·Jazzy 호환 브랜치 확정
-- [ ] OMX-AI 모델과 체스판·체스 말을 Gazebo에 배치
-- [ ] ROS 명령을 통한 가상 로봇팔·그리퍼 동작 검증
-- [ ] 저장 이미지 또는 가상 카메라를 이용한 비전 검증
-- [ ] 자연어 명령 → 합법 수 검사 → 동작 계획 연결
-- [ ] 장비 확보 후 실제 로봇팔·FHD USB 웹캠 연결 및 좌표 보정
+- [x] 로봇 모델 확정: ROBOTIS OMX-F (open_manipulator, ROS 2 Jazzy)
+- [x] OMX-F 모델과 체스판·체스 말을 Gazebo에 배치
+- [x] ROS 명령을 통한 가상 로봇팔·그리퍼 동작 검증
+- [x] 가상 카메라를 이용한 비전 검증
+- [x] 자연어 명령 → 합법 수 검사 → 동작 계획 연결
+- [x] 실제 로봇팔·FHD USB 웹캠 연결 및 좌표 보정 (2026-12-10)
 
-현재 저장소에는 실행 가능한 로봇 시뮬레이션 코드가 아직 없다. 기본 환경 설치 완료와 전체 프로젝트 실행 완료를 구분한다. YOLO·MoveIt 2·자연어 모델/API 의존성은 구현 방식과 로봇 호환성을 정한 후 팀 공통으로 추가한다.
+실행 코드와 사용법은 [chess_robot/README.md](../chess_robot/README.md)에 있다. 최종 구현은 YOLO·MoveIt 2 대신 빈 판 비교 비전과 자체 역기구학을 사용하며, LLM 해석은 선택 설정이다.
 
 ## 10. 자주 보이는 출력
 

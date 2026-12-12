@@ -24,7 +24,7 @@
 
 ```bash
 cd chess_robot
-python3 evaluate_command_baseline.py --csv command_results.csv
+python3 evaluate_command_baseline.py --csv evaluation/command_results.csv
 ```
 
 [평가 판 상태·문장·기대 출력](../chess_robot/evaluation/command_cases.json)과 [건별 결과](../chess_robot/evaluation/command_results.csv)를 공개했다.
@@ -33,4 +33,4 @@ python3 evaluate_command_baseline.py --csv command_results.csv
 
 실물 시작 배치 작업기록에서 Lab 색 분류·4점 보정은 약 20칸 오판정, 빈 판 비교 방식은 4/64칸 오판정으로 기록됐다(60/64칸 일치, 93.8%). 초기 값은 근사치이며 같은 영상으로 반복 대조한 결과가 아니다. 최종 방식의 시작 배치는 색 기준 설정에도 사용했다.
 
-판독 가능한 실물 시연 4건에서 목표 칸 배치를 모두 확인했다. 영상 추정 평균은 약 22초(명령 실행부터 마지막 기물 배치까지, 카메라 판정과 팔 복귀 제외)다. 전체 실물 성공률이나 표준화한 평균 수행 시간으로 일반화할 수 없다.
+실물 반복 시험 110회 중 92회(83.6%)를 성공했다. 집게가 옆 기물을 쳐서 위치가 바뀐 경우와 그 때문에 다음 파지가 실패한 경우를 실패로 판정했다. 이동 시간은 촬영본 4건에서 명령 실행부터 마지막 기물 배치까지 평균 약 22초(카메라 판정과 팔 복귀 제외)로 추정했으며, 표준화한 평균 수행 시간으로 일반화할 수 없다.
